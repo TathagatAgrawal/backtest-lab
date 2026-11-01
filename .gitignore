@@ -8,3 +8,11 @@ wheels/
 
 # Virtual environments
 .venv
+
+# App data (bar cache, results, SQLite)
+.data/
+
+# Frontend
+web/node_modules/
+src/backtest_lab/api/static/
+web/tsconfig.tsbuildinfo

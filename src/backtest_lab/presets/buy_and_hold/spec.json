@@ -1,0 +1,13 @@
+{
+  "spec_version": "1.0",
+  "kind": "strategy",
+  "metadata": {"name": "Buy & Hold", "description": "Buy on the first bar and hold to the end. The benchmark every other strategy should beat.", "tags": ["benchmark", "preset"], "preset_id": "buy_and_hold"},
+  "parameters": {},
+  "indicators": [],
+  "rules": {
+    "long_entry": {"id": "e1", "op": "always"},
+    "long_exit": null
+  },
+  "risk": {"allow_short": false},
+  "sizing": {"method": "percent_equity", "value": 0.99}
+}

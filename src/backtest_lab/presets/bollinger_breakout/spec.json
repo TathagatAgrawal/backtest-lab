@@ -1,0 +1,23 @@
+{
+  "spec_version": "1.0",
+  "kind": "strategy",
+  "metadata": {"name": "Bollinger Breakout", "description": "Buy when price closes above the upper Bollinger Band on rising volume; exit when it falls back below the middle band.", "tags": ["breakout", "volatility", "preset"], "preset_id": "bollinger_breakout"},
+  "parameters": {
+    "bb_len": {"type": "int", "default": 20, "min": 10, "max": 60, "step": 5, "label": "Band length"},
+    "bb_std": {"type": "float", "default": 2.0, "min": 1.0, "max": 3.5, "step": 0.25, "label": "Band width (std devs)"},
+    "trail_pct": {"type": "float", "default": 0.08, "min": 0.02, "max": 0.25, "step": 0.01, "label": "Trailing stop (fraction)"}
+  },
+  "indicators": [
+    {"id": "bb", "fn": "BBANDS", "inputs": {"source": "close"}, "params": {"length": {"param": "bb_len"}, "std_up": {"param": "bb_std"}, "std_dn": {"param": "bb_std"}}},
+    {"id": "vol_avg", "fn": "SMA", "inputs": {"source": "volume"}, "params": {"length": 20}}
+  ],
+  "rules": {
+    "long_entry": {"id": "e", "all": [
+      {"id": "e1", "op": "crosses_above", "left": {"price": "close"}, "right": {"ind": "bb", "output": "upper"}},
+      {"id": "e2", "op": "gt", "left": {"price": "volume"}, "right": {"ind": "vol_avg"}}
+    ]},
+    "long_exit": {"id": "x1", "op": "crosses_below", "left": {"price": "close"}, "right": {"ind": "bb", "output": "middle"}}
+  },
+  "risk": {"allow_short": false, "trailing_stop": {"type": "percent", "value": {"param": "trail_pct"}}},
+  "sizing": {"method": "percent_equity", "value": 0.95}
+}

@@ -199,7 +199,7 @@ Inserting the run row and enqueuing the job happen **in the same Postgres transa
 
 | Layer | Choice | License | Justification |
 |-------|--------|---------|---------------|
-| Language / runtime | Python 3.12–3.14 (NautilusTrader requires `>=3.12,<3.15`) | PSF | Required. The repo is already pinned to 3.12. |
+| Language / runtime | Python 3.12 today (NautilusTrader 1.231 requires `>=3.12,<3.15`); **3.13+ after the move to NautilusTrader 2.0**, which requires `>=3.13,<3.15` | PSF | Required. The repo is pinned to 3.12 until the 2.0 migration (§5.11). |
 | Packaging / env | `uv` + `uv_build` (already in the repo); Docker images built from `uv.lock` | MIT/Apache | Fast and reproducible builds. |
 | Simulation | NautilusTrader | LGPL-3.0 | See §5. |
 | Numerics | NumPy, pandas, Polars, PyArrow, Numba (only where a library needs it) | BSD/MIT/Apache | Vectorized, C/Rust-backed. Polars handles ingestion, resampling, and CSV I/O. pandas is the interchange format for TA-Lib, empyrical, and quantstats. |
@@ -636,7 +636,7 @@ All maintenance and license data below was **checked on 2026-11-01**. Sources we
 5. **Room to grow.** Tick and quote data, L2 books, crypto and FX venues, and a path from backtest to paper or live trading if ever wanted.
 
 **Costs we accept:**
-- **API churn.** v2.0 is at release candidate stage, and the 1.x line had frequent breaking changes. *Mitigation:* pin an exact version, keep all imports inside `stratify.engine.nautilus` (an import-linter contract), cover it with golden tests, and upgrade deliberately. **Target v2.0 GA for the MVP if it ships before Phase 1 ends. Otherwise pin 1.231.x and schedule the migration.**
+- **API churn.** v2.0 is at release candidate stage, and the 1.x line had frequent breaking changes. *Mitigation:* pin an exact version, keep all imports inside `stratify.engine.nautilus` (an import-linter contract), cover it with golden tests, and upgrade deliberately. **The first working version pins 1.231.0. Migrate to v2.0 once it is released (see §5.11 for why, and for what the migration involves).**
 - **Sweep speed.** Each trial is an event-driven simulation. *Mitigation:* precompute indicators and signals vectorized, load data once per worker with `engine.reset()` between trials, parallelize across processes, and prefer TPE over exhaustive grids. Speed is not a primary requirement.
 - **No native next-bar-open fill mode** (documented gap, below).
 
@@ -806,6 +806,32 @@ Everything not listed here is either outside the execution path (API, GUI, stora
 3. **Accounting reconciliation.** `initial_capital + Σ realized PnL − Σ fees + unrealized = final equity`, to the cent, on every run (a runtime assertion, not just a test).
 4. **Golden regression results** per preset, pinned to a frozen data fixture.
 5. **Hand-computed micro-scenarios.** Ten-bar synthetic series where the expected trades are computed by hand (stop gap-through, trailing ratchet, commission minimum, rejected order due to cash).
+
+### 5.11 Findings from the first working version (2026-11-01)
+
+The first working version (branch `first-working-version`) runs on NautilusTrader 1.231.0. Building it surfaced these engine facts, which change parts of this design:
+
+**1. NautilusTrader 1.231's return statistics are wrong for cash accounts, so we compute them ourselves.** The engine's trade statistics (win rate, expectancy, average and largest winner and loser) come from each position's realized PnL and are correct; we use them. Its time-series statistics (Sharpe, Sortino, volatility, and a returns-based "profit factor") are built from a daily series that 1.231 derives **from the account balance** (`PortfolioAnalyzer._calculate_portfolio_returns`, documented as "derived from account balances"). In a cash account the balance is cash only, so the series is −95% on buy days, 0 while holding, and up to +3,000% on sell days. For SMA Crossover on SPY it reported Sharpe 0.53, Sortino 13.1 and volatility 1,316%, against Sharpe 0.69 and volatility 12.1% on the true equity curve. Setting `PortfolioConfig.snapshot_interval_ms` does not change this in 1.231. **Current approach:** return metrics come from empyrical-reloaded on a mark-to-market equity curve (cash + position × close), rebuilt from the engine's fills and asserted against the engine's final balance on every run.
+
+**2. NautilusTrader 2.0 fixes it, with one setting to watch.** A spike on 2.0.0rc8 (SMA Crossover without a stop, SPY 2005–2026) gave:
+
+| | 2.0, `equity_curve=False` | 2.0, `equity_curve=True` | Ours (empyrical, trading days) |
+|---|---|---|---|
+| Sharpe | 15.84 (falls back to per-trade returns) | 0.561 (252) / **0.6755** (365) | **0.6764** |
+| Volatility | 340% | 10.6% (252) / **12.78%** (365) | **12.79%** |
+| Max drawdown | −8.0% | **−32.32%** | **−32.32%** |
+| Total growth | 6.01× | **5.5098×** | **5.5098×** |
+
+With `PortfolioConfig(equity_curve=True)`, 2.0 records a mark-to-market snapshot at each UTC midnight. Its curve matched ours exactly (maximum daily difference 0.0). That series has one entry per *calendar* day, so its default 252-day annualization understates Sharpe and volatility by about 17%. Constructing the statistics with `period=365` (e.g. `SharpeRatio(365)`, `ReturnsVolatility(365)`, `SortinoRatio(365)`) brings them within 0.001 of ours. The returns-based "Profit Factor" in that group stays a ratio of daily returns, not of trades, so we keep the trade-based profit factor (§11.3).
+
+**3. The 2.0 migration is a real port, not a version bump.** 2.0 needs Python 3.13+. Its Python API wraps the Rust core: `StrategyConfig` cannot be subclassed with extra fields; fee rates move from the instrument to `MakerTakerFeeModel(maker_rate, taker_rate)`; `Portfolio.analyzer` is replaced by `BacktestEngine.get_result()` (`stats_pnls`, `stats_returns`, `returns_series`); and many imports change (`nautilus_trader.backtest`, `nautilus_trader.model`, `nautilus_trader.execution`). All NautilusTrader imports already live in `engine/nautilus_backend.py`, so the port is contained there (the import-linter contract in §14.1 will enforce this once added).
+
+**4. Other engine behaviours confirmed:**
+- An order submitted in `on_bar` fills at that bar's close, which matches the `on_close` fill timing (§5.5). `next_open` is still to be built.
+- A close order does not fill synchronously inside `on_bar`, so a same-bar reversal is queued and submitted from `on_position_closed`.
+- With pandas 3 copy-on-write, `BarDataWrangler` receives read-only buffers and fails, so bars are built directly (`Bar(...)` with `ts_event = ts_init = bar close`).
+
+**Migration plan (when 2.0 is released):** port `engine/nautilus_backend.py` to the 2.0 API and move to Python 3.13. Set `equity_curve=True` and register 365-day Sharpe, Sortino and volatility. Add a test asserting that the engine's statistics match empyrical on our equity curve (Sharpe and volatility within 0.005, max drawdown and total return within 1e-6). Then switch the report to the engine's statistics, keeping empyrical as the cross-check (§12.6).
 
 ---
 
@@ -1596,7 +1622,7 @@ The comparison view **flags assumption mismatches**, such as different cost mode
 
 ## 11. Reporting and metrics spec
 
-**Conventions.** NautilusTrader's analysis crate also implements CAGR, Calmar, Sortino, omega, tail ratio, VaR, expected shortfall, ulcer index, alpha, beta, capture ratios, and tracking error (`crates/analysis/src/statistics/`, checked 2026-11-01). We use them as a **third independent cross-check** for return metrics. Returns are simple period returns of the equity series sampled at the base timeframe and **resampled to daily** for return-based ratios (intraday runs are aggregated to daily). The annualization factor is 252 for equities and 365 for crypto. The risk-free rate is configurable (default 0), and when set it is converted to a per-period rate. Library sources: **E** = empyrical-reloaded, **N** = NautilusTrader `PortfolioAnalyzer` / reports, **Q** = quantstats (cross-check only), **C** = custom (isolated in `metrics/custom.py`, tested).
+**Conventions.** NautilusTrader's analysis crate also implements CAGR, Calmar, Sortino, omega, tail ratio, VaR, expected shortfall, ulcer index, alpha, beta, capture ratios, and tracking error (`crates/analysis/src/statistics/`, checked 2026-11-01). We use them as a **third independent cross-check** for return metrics, but only from NautilusTrader 2.0 with `equity_curve=True` and 365-day annualization; in 1.231 its return statistics are computed from the cash balance and must not be used (§5.11). Returns are simple period returns of the equity series sampled at the base timeframe and **resampled to daily** for return-based ratios (intraday runs are aggregated to daily). The annualization factor is 252 for equities and 365 for crypto. The risk-free rate is configurable (default 0), and when set it is converted to a per-period rate. Library sources: **E** = empyrical-reloaded, **N** = NautilusTrader `PortfolioAnalyzer` / reports, **Q** = quantstats (cross-check only), **C** = custom (isolated in `metrics/custom.py`, tested).
 
 ### 11.1 Return and risk metrics
 
@@ -1882,7 +1908,7 @@ Total to the public SaaS launch (Phases 0–4): about **43–51 engineer-weeks**
 
 | ID | Risk | Likelihood / impact | Mitigation |
 |----|------|---------------------|------------|
-| R1 | **NautilusTrader API churn** (v2.0 imminent, frequent breaking releases) | High / Medium | Exact pin. Single adapter package (import-linter). Goldens and cross-validation gate upgrades. Upgrade protocol (§12.5). |
+| R1 | **NautilusTrader API churn** (v2.0 imminent, frequent breaking releases; the 2.0 migration is a real port and needs Python 3.13, §5.11) | High / Medium | Exact pin. Single adapter package (import-linter). Goldens and cross-validation gate upgrades. Upgrade protocol (§12.5). |
 | R2 | **LGPL interpretation**, which now matters only for the desktop app (Phase 5). Hosted use has no source obligations. | Low now / Medium later | One-folder bundle, unmodified library, notices, legal review before the desktop release. Fallback: Zipline-reloaded backend. |
 | R3 | **`next_open` fills are not native to NautilusTrader** | Medium / Medium | Phase 0 spike. Fallback: `on_close` default with a mandatory minimum slippage, clearly labeled. |
 | R4 | **Market data licensing**, which hosting makes urgent: we display Yahoo data to others | **High / High** | yfinance for the internal team only. A licensed vendor integrated in Phase 2 is a **hard gate** before external testers. Provider policy enforcement by invite cohort (§7.7). |
