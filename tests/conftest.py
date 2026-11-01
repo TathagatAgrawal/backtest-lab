@@ -33,6 +33,18 @@ def random_walk(n: int = 1500, seed: int = 0, start: str = "2015-01-02") -> pd.D
     return df
 
 
+def pytest_addoption(parser):
+    """Register ``--update-goldens`` for regenerating golden regression results."""
+    parser.addoption("--update-goldens", action="store_true", default=False,
+                     help="Rewrite tests/golden/data from the current engine output.")
+
+
+@pytest.fixture
+def update_goldens(request) -> bool:
+    """Whether golden files should be rewritten instead of compared."""
+    return bool(request.config.getoption("--update-goldens"))
+
+
 @pytest.fixture
 def fake_data(monkeypatch, tmp_path):
     """Route all bar loading to an in-memory dict of symbol -> bars."""
