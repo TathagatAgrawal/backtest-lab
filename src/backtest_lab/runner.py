@@ -18,7 +18,7 @@ from backtest_lab.compiler.compile import compile_plan
 from backtest_lab.data.bars import load_bars
 from backtest_lab.engine.nautilus_backend import run_nautilus
 from backtest_lab.metrics import return_metrics, trade_metrics
-from backtest_lab.spec.models import RunConfig
+from backtest_lab.spec.models import RunConfig, StrategySpec
 from backtest_lab.spec.validate import validate_spec, warmup_bars
 from backtest_lab.symbols.info import symbol_currency, symbol_info
 
@@ -113,6 +113,38 @@ def execute_backtest(spec_raw: dict, params: dict | None, run: RunConfig, progre
         "created_at": dt.datetime.now(dt.UTC).isoformat(),
     }
     return BacktestOutput(metrics, bench_metrics, result.trades, equity, result.fills, run_warnings, manifest)
+
+
+def simulate_window(
+    spec: StrategySpec,
+    values: dict,
+    bars: pd.DataFrame,
+    start: pd.Timestamp,
+    end: pd.Timestamp | None,
+    run: RunConfig,
+    symbol: str,
+    currency: str,
+) -> tuple[dict, pd.DataFrame]:
+    """Backtest a resolved spec over [start, end] of ``bars`` (earlier bars serve as warm-up only).
+
+    The same compile -> NautilusTrader -> metrics path as ``execute_backtest``; used by the
+    optimizer for every trial. Bars after ``end`` are dropped before compiling, so a window
+    can never see later data. Returns the metrics (plus return skew/kurtosis for the
+    deflated Sharpe ratio) and the equity frame.
+    """
+    window = bars.loc[bars.index <= end] if end is not None else bars
+    plan = compile_plan(spec, values, window, trade_start=start)
+    result = run_nautilus(symbol, window, plan, run, currency=currency)
+    eq = result.equity
+    metrics = {**return_metrics(eq["equity"]), **trade_metrics(result.trades, result.engine_stats, eq)}
+    rets = eq["equity"].pct_change().dropna()
+    if len(rets) > 3 and rets.std() > 0:
+        from scipy import stats
+
+        metrics["skew"] = float(stats.skew(rets))
+        metrics["kurtosis"] = float(stats.kurtosis(rets, fisher=False))
+    metrics["n_returns"] = int(len(rets))
+    return metrics, eq
 
 
 def _iso(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:

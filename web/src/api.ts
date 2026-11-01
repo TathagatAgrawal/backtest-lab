@@ -94,6 +94,100 @@ export interface Catalog {
   operators: { op: string; label: string; kind: string; description: string }[];
   price_fields: string[];
   metrics: Record<string, MetricInfo>;
+  objectives: Record<string, string>;
+  constraint_metrics: string[];
+}
+
+export interface ParamRange {
+  include: boolean;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+}
+
+export interface OptimizationConfig {
+  method: "grid" | "random" | "tpe";
+  n_trials: number;
+  seed?: number;
+  objective: string;
+  constraints: { metric: string; op: ">=" | "<="; value: number }[];
+  space: Record<string, ParamRange>;
+  validation: {
+    mode: "none" | "holdout" | "walk_forward";
+    train_fraction: number;
+    folds: number;
+    oos_fraction: number;
+    anchored: boolean;
+  };
+  top_k: number;
+}
+
+export type BadgeLevel = "likely_overfit" | "caution" | "looks_robust";
+
+export interface FoldResult {
+  fold: number;
+  is_start: string;
+  is_end: string;
+  oos_start: string | null;
+  oos_end: string | null;
+  best_params: Record<string, number | string | boolean> | null;
+  best_is: Metrics | null;
+  oos: Metrics | null;
+  n_feasible: number;
+  n_trials: number;
+}
+
+export interface OptimizationSummary {
+  objective: string;
+  objective_label?: string;
+  best_params: Record<string, number | string | boolean> | null;
+  best_is: Metrics | null;
+  oos: Metrics | null;
+  oos_curve?: [number, number][] | null;
+  dsr?: number | null;
+  wfe?: number | null;
+  stability?: number | null;
+  top_robust?: { params: Record<string, number>; objective: number; neighbour_median: number | null; stability: number | null; robust_score: number | null; neighbours: number }[];
+  folds: FoldResult[];
+  badge: { level: BadgeLevel; rules: { level: BadgeLevel; text: string }[] };
+  counts: { trials: number; per_fold?: number; folds?: number; feasible?: number };
+  dims?: { name: string; kind: string; low: number | null; high: number | null; step: number | null; choices: unknown[] | null }[];
+}
+
+export interface Optimization {
+  id: string;
+  strategy_id: string | null;
+  strategy_version_id: string | null;
+  strategy_name: string;
+  version: number | null;
+  symbol: string;
+  symbol_name: string | null;
+  currency: string | null;
+  start: string;
+  end: string | null;
+  config: OptimizationConfig;
+  run_config: RunConfig;
+  status: RunStatus;
+  progress: number | null;
+  progress_msg: string | null;
+  error: { message: string; code?: string; hint?: string | null } | null;
+  summary: OptimizationSummary | null;
+  trials_done: number | null;
+  duration_ms: number | null;
+  created_at: string;
+  grid_size?: number;
+}
+
+export interface Trial {
+  id: number;
+  number: number;
+  fold: number;
+  segment: "is" | "oos" | "neighborhood";
+  params: Record<string, number | string | boolean>;
+  metrics: Metrics | null;
+  objective: number | null;
+  feasible: boolean;
+  reason: string | null;
 }
 
 export interface Preset {
@@ -275,6 +369,15 @@ export const api = {
   runs: (strategyId?: string) => request<Run[]>("GET", `/runs${strategyId ? `?strategy_id=${strategyId}` : ""}`),
   run: (id: string) => request<Run>("GET", `/runs/${id}`),
   cancelRun: (id: string) => request<Run>("POST", `/runs/${id}/cancel`),
+  optimize: (body: { strategy_id: string; config: OptimizationConfig; run_config: RunConfig }) =>
+    request<Optimization>("POST", "/optimizations", body),
+  optimizations: (strategyId?: string) =>
+    request<Optimization[]>("GET", `/optimizations${strategyId ? `?strategy_id=${strategyId}` : ""}`),
+  optimization: (id: string) => request<Optimization>("GET", `/optimizations/${id}`),
+  trials: (id: string) => request<Trial[]>("GET", `/optimizations/${id}/trials`),
+  cancelOptimization: (id: string) => request<Optimization>("POST", `/optimizations/${id}/cancel`),
+  promote: (id: string, params: Record<string, unknown>, change_note?: string) =>
+    request<{ version: Version; run: Run | null }>("POST", `/optimizations/${id}/promote`, { params, change_note }),
   xlsxUrl: (id: string) => `/api/v1/runs/${id}/report.xlsx`,
   searchSymbols: (q: string, limit = 10) =>
     request<{ results: SymbolResult[]; directory_size: number; directory_refreshing: boolean }>(

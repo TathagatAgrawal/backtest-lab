@@ -6,6 +6,7 @@ import {
   ApiError,
   type Catalog,
   type FieldError,
+  type Optimization,
   type PreviewResult,
   type Run,
   type RunConfig,
@@ -54,10 +55,13 @@ export default function Builder() {
   const [busy, setBusy] = useState<"preview" | "run" | "save" | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [opts, setOpts] = useState<Optimization[]>([]);
   const validateTimer = useRef<number | undefined>(undefined);
 
   const load = useCallback(async () => {
-    const [cat, s, vs, rs] = await Promise.all([api.catalog(), api.strategy(id), api.versions(id), api.runs(id)]);
+    const [cat, s, vs, rs, os] = await Promise.all([api.catalog(), api.strategy(id), api.versions(id), api.runs(id),
+      api.optimizations(id)]);
+    setOpts(os);
     setCatalog(cat);
     setStrategy(s);
     setVersions(vs);
@@ -358,6 +362,17 @@ export default function Builder() {
                 <button className="btn" disabled={validState !== "valid" || busy !== null} onClick={doRun}>
                   {busy === "run" ? "Running backtest…" : "Run backtest ▶"}
                 </button>
+                <button
+                  className="btn secondary"
+                  disabled={validState !== "valid" || busy !== null}
+                  title={Object.keys(spec.parameters ?? {}).length ? "Search for the best parameter values" : "Add parameters first (link values with {x})"}
+                  onClick={async () => {
+                    if (dirty && !(await save("Saved before optimization"))) return;
+                    navigate(`/strategies/${id}/optimize`, { state: { run } });
+                  }}
+                >
+                  Optimize ⚙
+                </button>
               </div>
               <p className="muted small">
                 Preview shows where your rules fire (no trades simulated). Run backtest saves the strategy if needed and
@@ -366,6 +381,32 @@ export default function Builder() {
               </p>
               <ErrorBox error={error} />
             </section>
+            {opts.length > 0 && (
+              <section className="panel">
+                <h3>Optimizations</h3>
+                <table className="table compact">
+                  <tbody>
+                    {opts.slice(0, 6).map((o) => (
+                      <tr key={o.id}>
+                        <td>
+                          <Link to={`/optimizations/${o.id}`}>
+                            v{o.version} · {o.symbol}
+                          </Link>
+                        </td>
+                        <td>
+                          {o.status === "succeeded" && o.summary?.badge ? (
+                            <span className={`badge-dot ${o.summary.badge.level}`}>{o.summary.badge.level.replace("_", " ")}</span>
+                          ) : (
+                            o.status
+                          )}
+                        </td>
+                        <td className="muted">{fmtDate(o.created_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            )}
             {runs.length > 0 && (
               <section className="panel">
                 <h3>Recent runs</h3>

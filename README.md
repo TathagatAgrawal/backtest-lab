@@ -13,9 +13,17 @@ Included:
 - **Symbol search**: fuzzy search on ticker or company name over about 15,000 US and NSE (India) securities, built from the exchanges' official symbol files, with Yahoo search as an online fallback (e.g. BSE `.BO`). Shows exchange, type, currency, sector, market cap and session times.
 - **Indian stocks** run in INR with NSE/BSE session times (09:15–15:30 Kolkata); US stocks run in USD.
 - **Backtests** of one symbol on daily bars through NautilusTrader, run in background worker processes with live progress and cancellation. The report shows KPIs vs buy & hold, equity, drawdown, trades on the price chart, trade log, all metrics and assumptions. Results are stored as CSV, with an **Excel report** (summary, filterable trade log, monthly returns, metrics, equity, assumptions) and a history page.
+- **Parameter optimization** (Optuna): grid, random or Bayesian (TPE) search over any strategy's parameters, maximizing Sharpe, Sortino, Calmar, CAGR, total return, profit factor or drawdown, with metric constraints. Validation can be none, a holdout, or walk-forward (anchored or rolling). Overfitting diagnostics:
+  - out-of-sample vs in-sample Sharpe;
+  - the Deflated Sharpe Ratio;
+  - neighbourhood stability of the best parameters;
+  - walk-forward efficiency;
+  - an overfit badge that explains each rule it fired.
+
+  Results show a ranked trial table, a parameter heatmap, walk-forward folds and the out-of-sample equity curve, and any parameter set can be saved as a new strategy version and backtested. Every trial is an ordinary backtest through the same engine path.
 - **REST API** under `/api/v1` (OpenAPI docs at `/docs`).
 
-Not yet included (deliberately): authentication, MCP server, optimization, multi-timeframe and multi-symbol runs, PDF export. See the roadmap in the design doc.
+Not yet included (deliberately): authentication, MCP server, multi-timeframe and multi-symbol runs, PDF export. See the roadmap in the design doc.
 
 ## Run it
 
@@ -44,6 +52,12 @@ The suite runs without network access (synthetic data). It covers:
 - engine scenarios with hand-computed fills: next-open timing, slippage, stops intrabar and on gaps, take profit, trailing stop, reversals, cost-aware sizing, accounting reconciliation;
 - **cross-validation against vectorbt**, an independent engine (`tests/crossval`, with documented known differences);
 - **golden regression results** for every preset (`tests/golden`; regenerate deliberately with `--update-goldens`);
+- the optimizer:
+  - walk-forward windows never overlap or leak;
+  - a trial reproduces a normal backtest exactly;
+  - constraints, TPE and walk-forward behave as specified;
+  - the Deflated Sharpe Ratio reproduces Bailey & López de Prado's worked example;
+  - optimizing pure noise is never called robust;
 - the background job manager (real worker processes, cancellation), the symbol directory and search, the Excel export, and the API end to end.
 
 ## Execution model (this version)

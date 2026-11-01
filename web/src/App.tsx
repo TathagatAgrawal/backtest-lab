@@ -2,6 +2,8 @@
 import { NavLink, Route, Routes } from "react-router-dom";
 import Builder from "./pages/Builder";
 import History from "./pages/History";
+import Optimization from "./pages/Optimization";
+import OptimizeSetup from "./pages/OptimizeSetup";
 import PresetDetail from "./pages/PresetDetail";
 import Presets from "./pages/Presets";
 import Report from "./pages/Report";
@@ -28,6 +30,8 @@ export default function App() {
           <Route path="/presets/:id" element={<PresetDetail />} />
           <Route path="/strategies" element={<Strategies />} />
           <Route path="/strategies/:id" element={<Builder />} />
+          <Route path="/strategies/:id/optimize" element={<OptimizeSetup />} />
+          <Route path="/optimizations/:id" element={<Optimization />} />
           <Route path="/runs" element={<History />} />
           <Route path="/runs/:id" element={<Report />} />
         </Routes>
