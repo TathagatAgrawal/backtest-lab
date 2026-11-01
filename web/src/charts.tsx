@@ -157,3 +157,17 @@ export function DrawdownChart({ time, drawdown, height = 180 }: { time: number[]
   );
   return <div ref={ref} className="chart" style={{ height }} />;
 }
+
+/** A single equity line, e.g. the stitched out-of-sample curve of an optimization. */
+export function LineChart({ points, title, height = 260 }: { points: [number, number][]; title: string; height?: number }) {
+  const ref = useChart(
+    (chart) => {
+      chart
+        .addSeries(LineSeries, { color: "#2563eb", lineWidth: 2, title })
+        .setData(points.map(([t, v]) => ({ time: t as UTCTimestamp, value: v })));
+    },
+    [points, title],
+    height,
+  );
+  return <div ref={ref} className="chart" style={{ height }} />;
+}

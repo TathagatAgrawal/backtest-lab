@@ -21,10 +21,10 @@ def make_bars(closes: list[float] | np.ndarray, start: str = "2020-01-02", opens
                          "volume": np.full(len(closes), 1e6)}, index=pd.DatetimeIndex(idx, name="ts"))
 
 
-def random_walk(n: int = 1500, seed: int = 0, start: str = "2015-01-02") -> pd.DataFrame:
-    """Geometric random-walk OHLCV bars."""
+def random_walk(n: int = 1500, seed: int = 0, start: str = "2015-01-02", drift: float = 0.0003) -> pd.DataFrame:
+    """Geometric random-walk OHLCV bars (``drift`` is the mean daily log return)."""
     rng = np.random.default_rng(seed)
-    close = 100 * np.exp(np.cumsum(rng.normal(0.0003, 0.012, n)))
+    close = 100 * np.exp(np.cumsum(rng.normal(drift, 0.012, n)))
     opens = close * np.exp(rng.normal(0, 0.004, n))
     highs = np.maximum(opens, close) * (1 + np.abs(rng.normal(0, 0.006, n)))
     lows = np.minimum(opens, close) * (1 - np.abs(rng.normal(0, 0.006, n)))

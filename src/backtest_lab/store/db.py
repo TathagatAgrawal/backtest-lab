@@ -14,7 +14,23 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, Float, ForeignKey, Integer, String, Text, create_engine, func, inspect, select, text, update
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    event,
+    func,
+    insert,
+    inspect,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -96,6 +112,48 @@ class RunRow(Base):
     created_at: Mapped[dt.datetime] = mapped_column(default=_now, index=True)
 
 
+class OptimizationRow(Base):
+    """A parameter optimization of one strategy version on one symbol."""
+
+    __tablename__ = "optimizations"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    strategy_id: Mapped[str | None] = mapped_column(String, index=True)
+    strategy_version_id: Mapped[str | None] = mapped_column(String)
+    strategy_name: Mapped[str] = mapped_column(String)
+    version: Mapped[int | None] = mapped_column(Integer)
+    symbol: Mapped[str] = mapped_column(String)
+    symbol_name: Mapped[str | None] = mapped_column(String)
+    currency: Mapped[str | None] = mapped_column(String)
+    start: Mapped[str] = mapped_column(String)
+    end: Mapped[str | None] = mapped_column(String)
+    config: Mapped[dict] = mapped_column(JSON)
+    run_config: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String)
+    progress: Mapped[float | None] = mapped_column(Float)
+    progress_msg: Mapped[str | None] = mapped_column(String)
+    error: Mapped[dict | None] = mapped_column(JSON)
+    summary: Mapped[dict | None] = mapped_column(JSON)
+    trials_done: Mapped[int | None] = mapped_column(Integer)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[dt.datetime] = mapped_column(default=_now, index=True)
+
+
+class TrialRow(Base):
+    """One evaluated parameter set: an in-sample search trial, an out-of-sample check, or a neighbour."""
+
+    __tablename__ = "optimization_trials"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    optimization_id: Mapped[str] = mapped_column(String, index=True)
+    number: Mapped[int] = mapped_column(Integer)
+    fold: Mapped[int] = mapped_column(Integer, default=0)
+    segment: Mapped[str] = mapped_column(String)  # is | oos | neighborhood
+    params: Mapped[dict] = mapped_column(JSON)
+    metrics: Mapped[dict | None] = mapped_column(JSON)
+    objective: Mapped[float | None] = mapped_column(Float)
+    feasible: Mapped[bool] = mapped_column(Boolean, default=False)
+    reason: Mapped[str | None] = mapped_column(String)
+
+
 def _row_dict(row: Base) -> dict[str, Any]:
     """Convert an ORM row to a JSON-friendly dict."""
     out = {}
@@ -113,7 +171,17 @@ class Store:
         self.root = root
         self.results_dir = root / "results"
         self.results_dir.mkdir(parents=True, exist_ok=True)
-        self.engine = create_engine(f"sqlite:///{root / 'backtest_lab.db'}", future=True)
+        self.engine = create_engine(f"sqlite:///{root / 'backtest_lab.db'}", future=True,
+                                    connect_args={"timeout": 30})
+
+        @event.listens_for(self.engine, "connect")
+        def _sqlite_pragmas(conn, _record) -> None:
+            """WAL lets worker processes write trials while the API reads."""
+            cur = conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.close()
+
         Base.metadata.create_all(self.engine)
         self._add_missing_columns()
         self.session = sessionmaker(self.engine, expire_on_commit=False)
@@ -227,11 +295,62 @@ class Store:
         return self.get_run(run_id)
 
     def mark_interrupted(self) -> int:
-        """Mark runs left queued/running by a previous server process as interrupted."""
+        """Mark runs and optimizations left queued/running by a previous server process as interrupted."""
+        n = 0
         with self.session.begin() as s:
-            res = s.execute(update(RunRow).where(RunRow.status.in_(["queued", "running"]))
-                            .values(status="interrupted", progress_msg="Server restarted before the run finished."))
-            return res.rowcount
+            for model in (RunRow, OptimizationRow):
+                res = s.execute(update(model).where(model.status.in_(["queued", "running"]))
+                                .values(status="interrupted", progress_msg="Server restarted before it finished."))
+                n += res.rowcount
+        return n
+
+    # Optimizations -------------------------------------------------------------------------
+    def save_optimization(self, opt: dict) -> dict:
+        """Insert an optimization record."""
+        with self.session.begin() as s:
+            s.add(OptimizationRow(**opt))
+        return self.get_optimization(opt["id"])
+
+    def update_optimization(self, opt_id: str, **fields) -> dict | None:
+        """Update fields of an optimization."""
+        with self.session.begin() as s:
+            s.execute(update(OptimizationRow).where(OptimizationRow.id == opt_id).values(**fields))
+        return self.get_optimization(opt_id)
+
+    def get_optimization(self, opt_id: str) -> dict | None:
+        """Return one optimization by id."""
+        with self.session() as s:
+            row = s.get(OptimizationRow, opt_id)
+            return _row_dict(row) if row else None
+
+    def list_optimizations(self, strategy_id: str | None = None, limit: int = 200) -> list[dict]:
+        """Optimizations, newest first (summary trimmed to the headline fields)."""
+        with self.session() as s:
+            q = select(OptimizationRow).order_by(OptimizationRow.created_at.desc()).limit(limit)
+            if strategy_id:
+                q = q.where(OptimizationRow.strategy_id == strategy_id)
+            out = []
+            for r in s.scalars(q).all():
+                d = _row_dict(r)
+                summ = d.get("summary") or {}
+                d["summary"] = {k: summ.get(k) for k in ("badge", "best_params", "best_is", "oos", "objective")}
+                out.append(d)
+            return out
+
+    def add_trials(self, opt_id: str, trials: list[dict]) -> None:
+        """Append evaluated trials."""
+        if not trials:
+            return
+        with self.session.begin() as s:
+            s.execute(insert(TrialRow), [{**t, "optimization_id": opt_id} for t in trials])
+
+    def list_trials(self, opt_id: str, segment: str | None = None) -> list[dict]:
+        """All trials of an optimization in evaluation order."""
+        with self.session() as s:
+            q = select(TrialRow).where(TrialRow.optimization_id == opt_id).order_by(TrialRow.id)
+            if segment:
+                q = q.where(TrialRow.segment == segment)
+            return [{k: v for k, v in _row_dict(r).items() if k != "optimization_id"} for r in s.scalars(q).all()]
 
     def get_run(self, run_id: str) -> dict | None:
         """Return one run by id."""

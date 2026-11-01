@@ -1,4 +1,4 @@
-"""Background execution of backtests: queue, progress, cancellation (local, single machine).
+"""Background execution of backtests and optimizations: queue, progress, cancellation (local, single machine).
 
 Each worker is a long-lived *spawned* process (NautilusTrader and pandas are
 imported once, so jobs start instantly) connected by a pipe. A dispatcher thread
@@ -42,6 +42,7 @@ def _error_payload(exc: BaseException) -> dict:
 
 
 DEFAULT_RUNNER = "backtest_lab.runner:run_and_store"
+OPTIMIZATION_RUNNER = "backtest_lab.optimize.engine:run_optimization"
 
 
 def _import(path: str):
@@ -53,9 +54,9 @@ def _import(path: str):
 
 
 def _worker_main(conn, data_dir: str, runner: str) -> None:
-    """Worker process loop: receive (run_id, args), run, send progress and the result."""
+    """Worker process loop: receive (job_id, runner path, args), run, send progress and the result."""
     os.environ["BACKTEST_LAB_DATA_DIR"] = data_dir
-    run_and_store = _import(runner)  # heavy imports happen once per worker
+    funcs = {runner: _import(runner)}  # heavy imports happen once per worker
 
     conn.send(("ready", None, None))
     while True:
@@ -65,7 +66,10 @@ def _worker_main(conn, data_dir: str, runner: str) -> None:
             return
         if msg is None:
             return
-        run_id, args = msg
+        run_id, path, args = msg
+        if path not in funcs:
+            funcs[path] = _import(path)
+        run_and_store = funcs[path]
 
         def progress(frac: float, text: str, _rid: str = run_id) -> None:
             """Forward stage progress to the dispatcher."""
@@ -108,10 +112,11 @@ class _Worker:
 
 @dataclass
 class _Job:
-    """A queued or running backtest."""
+    """A queued or running backtest or optimization."""
 
     run_id: str
     args: tuple
+    kind: str = "backtest"
     done: threading.Event = field(default_factory=threading.Event)
     cancel: threading.Event = field(default_factory=threading.Event)
 
@@ -127,6 +132,8 @@ class JobManager:
         """
         self.store = store
         self.runner = runner
+        self.runners = {"optimization": OPTIMIZATION_RUNNER}
+        self.updaters = {"backtest": store.update_run, "optimization": store.update_optimization}
         self.data_dir = data_dir
         self.n_workers = max(1, workers)
         self.inline = inline
@@ -137,9 +144,17 @@ class JobManager:
         self._lock = threading.Lock()
 
     # Public API -------------------------------------------------------------------------------
-    def submit(self, run_id: str, args: tuple) -> None:
-        """Queue a run (or execute it now in inline mode)."""
-        job = _Job(run_id, args)
+    def _path(self, job: _Job) -> str:
+        """Runner function for a job kind."""
+        return self.runner if job.kind == "backtest" else self.runners[job.kind]
+
+    def _update(self, job: _Job, **fields: Any) -> None:
+        """Write fields to the job's record (runs or optimizations)."""
+        self.updaters[job.kind](job.run_id, **fields)
+
+    def submit(self, run_id: str, args: tuple, kind: str = "backtest") -> None:
+        """Queue a job (or execute it now in inline mode)."""
+        job = _Job(run_id, args, kind)
         self.jobs[run_id] = job
         if self.inline:
             self._run_inline(job)
@@ -158,7 +173,8 @@ class JobManager:
         if job is None or job.done.is_set():
             return False
         job.cancel.set()
-        run = self.store.get_run(run_id)
+        get = self.store.get_run if job.kind == "backtest" else self.store.get_optimization
+        run = get(run_id)
         if run and run["status"] == "queued":
             self._finish(job, status="cancelled", progress_msg="Cancelled before it started.")
         return True
@@ -183,19 +199,19 @@ class JobManager:
     def _finish(self, job: _Job, **fields: Any) -> None:
         """Record the final state and release waiters."""
         if not job.done.is_set():
-            self.store.update_run(job.run_id, **fields)
+            self._update(job, **fields)
             job.done.set()
 
     def _run_inline(self, job: _Job) -> None:
         """Synchronous execution path (tests)."""
-        run_and_store = _import(self.runner)
+        run_and_store = _import(self._path(job))
 
         t0 = time.time()
-        self.store.update_run(job.run_id, status="running", progress=0.0, progress_msg="Starting")
+        self._update(job, status="running", progress=0.0, progress_msg="Starting")
         try:
-            result = run_and_store(*job.args, progress=lambda f, m: self.store.update_run(job.run_id, progress=f, progress_msg=m))
+            result = run_and_store(*job.args, progress=lambda f, m: self._update(job, progress=f, progress_msg=m))
             self._finish(job, status="succeeded", progress=1.0, progress_msg="Done",
-                         duration_ms=int((time.time() - t0) * 1000), **result)
+                         **{"duration_ms": int((time.time() - t0) * 1000), **result})
         except BaseException as exc:
             self._finish(job, status="failed", error=_error_payload(exc), duration_ms=int((time.time() - t0) * 1000))
 
@@ -221,8 +237,8 @@ class JobManager:
     def _run_on(self, worker: _Worker, job: _Job) -> _Worker | None:
         """Run one job on a worker; returns the worker to reuse (None if it had to be killed)."""
         t0 = time.time()
-        self.store.update_run(job.run_id, status="running", progress=0.0, progress_msg="Starting")
-        worker.conn.send((job.run_id, job.args))
+        self._update(job, status="running", progress=0.0, progress_msg="Starting")
+        worker.conn.send((job.run_id, self._path(job), job.args))
         while True:
             if job.cancel.is_set():
                 worker.stop(hard=True)
@@ -243,10 +259,10 @@ class JobManager:
             kind, run_id, payload = worker.conn.recv()
             if kind == "progress":
                 frac, text = payload
-                self.store.update_run(run_id, progress=frac, progress_msg=text)
+                self._update(job, progress=frac, progress_msg=text)
             elif kind == "done":
                 self._finish(job, status="succeeded", progress=1.0, progress_msg="Done",
-                             duration_ms=int((time.time() - t0) * 1000), **payload)
+                             **{"duration_ms": int((time.time() - t0) * 1000), **payload})
                 return worker
             elif kind == "error":
                 self._finish(job, status="failed", error=payload, duration_ms=int((time.time() - t0) * 1000))

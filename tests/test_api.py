@@ -67,3 +67,37 @@ def test_unknown_symbol(client):
     spec = client.get("/api/v1/presets/buy_and_hold").json()["spec"]
     r = client.post("/api/v1/backtests", json={"spec": spec, "run_config": {"symbol": "NOPE"}})
     assert r.status_code == 422 and r.json()["code"] == "unknown_symbol"
+
+
+def test_optimization_flow(client):
+    """Optimize a cloned preset, inspect trials, then promote the best parameters into a new version."""
+    s = client.post("/api/v1/strategies", json={"from_preset": "sma_crossover"}).json()
+    body = {
+        "strategy_id": s["id"],
+        "config": {"method": "grid", "objective": "sharpe", "top_k": 1,
+                   "space": {"fast": {"min": 10, "max": 20, "step": 10}, "slow": {"min": 50, "max": 100, "step": 50},
+                             "sl_pct": {"include": False}},
+                   "validation": {"mode": "holdout", "train_fraction": 0.7}},
+        "run_config": {"symbol": "SPY", "start": "2015-06-01"},
+    }
+    r = client.post("/api/v1/optimizations?wait=120", json=body)
+    assert r.status_code == 201, r.text
+    opt = r.json()
+    assert opt["status"] == "succeeded", opt.get("error")
+    assert opt["grid_size"] == 4 and opt["summary"]["badge"]["level"]
+    trials = client.get(f"/api/v1/optimizations/{opt['id']}/trials?segment=is").json()
+    assert len(trials) == 4
+    best = opt["summary"]["best_params"]
+    p = client.post(f"/api/v1/optimizations/{opt['id']}/promote", json={"params": best}).json()
+    assert p["version"]["version"] == 2
+    assert p["version"]["spec"]["parameters"]["fast"]["default"] == best["fast"]
+    assert p["run"]["status"] == "succeeded" and p["run"]["params"]["fast"] == best["fast"]
+    assert client.get("/api/v1/optimizations").json()[0]["id"] == opt["id"]
+
+
+def test_optimization_rejects_bad_space(client):
+    """Unknown parameters in the search space give a located 422."""
+    spec = client.get("/api/v1/presets/sma_crossover").json()["spec"]
+    r = client.post("/api/v1/optimizations", json={"spec": spec, "config": {"space": {"nope": {}}},
+                                                     "run_config": {"symbol": "SPY"}})
+    assert r.status_code == 422 and r.json()["code"] == "invalid_search_space"

@@ -26,6 +26,15 @@ from backtest_lab.catalog import OPERATORS, catalog_json
 from backtest_lab.compiler.compile import compile_plan
 from backtest_lab.data.bars import DataError, load_bars
 from backtest_lab.metrics import METRIC_INFO
+from backtest_lab.optimize.models import (
+    CONSTRAINT_METRICS,
+    MAX_GRID,
+    OBJECTIVES,
+    OptimizationConfig,
+    SpaceError,
+    grid_size,
+    search_space,
+)
 from backtest_lab.jobs import JobManager
 from backtest_lab.presets import list_presets, load_preset
 from backtest_lab.reports.xlsx import build_workbook
@@ -86,6 +95,24 @@ class PreviewBody(_Body):
     symbol: str
     start: dt.date = dt.date(2018, 1, 1)
     end: dt.date | None = None
+
+
+class OptimizationBody(_Body):
+    """Body of POST /optimizations: a saved strategy (latest or given version) or an inline spec."""
+
+    strategy_id: str | None = None
+    strategy_version_id: str | None = None
+    spec: dict | None = None
+    config: dict = {}
+    run_config: dict
+
+
+class PromoteBody(_Body):
+    """Body of POST /optimizations/{id}/promote."""
+
+    params: dict[str, Any]
+    change_note: str | None = None
+    run_backtest: bool = True
 
 
 class BacktestBody(_Body):
@@ -191,7 +218,8 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
     def catalog() -> dict:
         """Everything the builder needs in one call."""
         return {"indicators": catalog_json(), "operators": OPERATORS, "price_fields": list(PRICE_FIELDS),
-                "metrics": METRIC_INFO, "timeframes": ["1d"]}
+                "metrics": METRIC_INFO, "timeframes": ["1d"], "objectives": OBJECTIVES,
+                "constraint_metrics": CONSTRAINT_METRICS}
 
     @app.get("/api/v1/schemas/strategy")
     def strategy_schema() -> dict:
@@ -295,26 +323,28 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
         }
 
     # Backtests & runs ------------------------------------------------------------------
+    def _resolve_strategy(strategy_id: str | None, version_id: str | None, spec: dict | None):
+        """Return (strategy, version, spec_raw) for a request naming a strategy, a version, or an inline spec."""
+        version = strategy = None
+        if version_id:
+            version = store.get_version(version_id)
+            if version is None:
+                raise ApiError(404, "not_found", f"No strategy version '{version_id}'.")
+            strategy = store.get_strategy(version["strategy_id"])
+        elif strategy_id:
+            strategy = _get_strategy(strategy_id)
+            version = strategy["latest"]
+        if version is not None:
+            return strategy, version, version["spec"]
+        if spec is not None:
+            return None, None, spec
+        raise ApiError(422, "validation_error", "Provide 'strategy_id', 'strategy_version_id' or 'spec'.")
+
     @app.post("/api/v1/backtests", status_code=202)
     def backtest(body: BacktestBody, response: Response, wait: float = Query(0, ge=0, le=300)) -> dict:
         """Queue a backtest and return the run (202). With ``wait`` > 0, block up to that many
         seconds; a finished run returns 201. Unknown symbols and invalid specs return 422."""
-        version = None
-        strategy = None
-        if body.strategy_version_id:
-            version = store.get_version(body.strategy_version_id)
-            if version is None:
-                raise ApiError(404, "not_found", f"No strategy version '{body.strategy_version_id}'.")
-            strategy = store.get_strategy(version["strategy_id"])
-        elif body.strategy_id:
-            strategy = _get_strategy(body.strategy_id)
-            version = strategy["latest"]
-        if version is not None:
-            spec_raw = version["spec"]
-        elif body.spec is not None:
-            spec_raw = body.spec
-        else:
-            raise ApiError(422, "validation_error", "Provide 'strategy_id', 'strategy_version_id' or 'spec'.")
+        strategy, version, spec_raw = _resolve_strategy(body.strategy_id, body.strategy_version_id, body.spec)
         spec, values = validate_spec(spec_raw, body.params)
         try:
             run_cfg = RunConfig.model_validate(body.run_config)
@@ -377,6 +407,124 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
     def get_run(run_id: str) -> dict:
         """One run with metrics, warnings and manifest."""
         return _get_run(run_id)
+
+    # Optimizations ------------------------------------------------------------------------------
+    @app.post("/api/v1/optimizations", status_code=202)
+    def create_optimization(body: OptimizationBody, response: Response, wait: float = Query(0, ge=0, le=600)) -> dict:
+        """Queue a parameter optimization (always a background job; ``wait`` blocks up to N seconds)."""
+        strategy, version, spec_raw = _resolve_strategy(body.strategy_id, body.strategy_version_id, body.spec)
+        spec, _ = validate_spec(spec_raw)
+        try:
+            cfg = OptimizationConfig.model_validate(body.config)
+        except ValidationError as exc:
+            raise _pydantic(exc, "config") from None
+        try:
+            run_cfg = RunConfig.model_validate(body.run_config)
+        except ValidationError as exc:
+            raise _pydantic(exc, "run_config") from None
+        try:
+            dims = search_space(spec, cfg)
+            size = grid_size(dims)
+            if cfg.method == "grid" and size > MAX_GRID:
+                raise SpaceError(f"The grid has {size:,} combinations (limit {MAX_GRID:,}); widen steps or use TPE/random.")
+        except SpaceError as exc:
+            raise ApiError(422, "invalid_search_space", str(exc),
+                           [{"loc": ["config", "space"], "code": "invalid_search_space", "message": str(exc),
+                             "hint": None}]) from None
+        opt_id = new_id("opt")
+        record = {
+            "id": opt_id,
+            "strategy_id": strategy["id"] if strategy else None,
+            "strategy_version_id": version["id"] if version else None,
+            "strategy_name": spec.metadata.name,
+            "version": version["version"] if version else None,
+            "symbol": run_cfg.symbol.upper(),
+            "start": run_cfg.start.isoformat(),
+            "end": run_cfg.end.isoformat() if run_cfg.end else None,
+            "config": cfg.model_dump(mode="json"),
+            "run_config": run_cfg.model_dump(mode="json"),
+            "status": "queued",
+            "progress": 0.0,
+            "progress_msg": "Queued",
+            "trials_done": 0,
+        }
+        store.save_optimization(record)
+        jobs.submit(opt_id, (spec_raw, cfg.model_dump(mode="json"), run_cfg.model_dump(mode="json"), opt_id),
+                    kind="optimization")
+        if wait > 0:
+            jobs.wait(opt_id, wait)
+        opt = store.get_optimization(opt_id)
+        if opt["status"] in ("succeeded", "failed", "cancelled"):
+            response.status_code = 201
+        return {**opt, "grid_size": size}
+
+    def _get_opt(opt_id: str) -> dict:
+        """Fetch an optimization or raise 404."""
+        opt = store.get_optimization(opt_id)
+        if opt is None:
+            raise ApiError(404, "not_found", f"No optimization '{opt_id}'.")
+        return opt
+
+    @app.get("/api/v1/optimizations")
+    def optimizations(strategy_id: str | None = None) -> list[dict]:
+        """Optimization history, newest first."""
+        return store.list_optimizations(strategy_id)
+
+    @app.get("/api/v1/optimizations/{opt_id}")
+    def get_optimization(opt_id: str) -> dict:
+        """One optimization with its full summary (badge, best parameters, IS/OOS metrics, folds)."""
+        return _get_opt(opt_id)
+
+    @app.get("/api/v1/optimizations/{opt_id}/trials")
+    def optimization_trials(opt_id: str, segment: str | None = Query(None, pattern="^(is|oos|neighborhood)$")) -> list[dict]:
+        """Every evaluated parameter set (live while running)."""
+        _get_opt(opt_id)
+        return store.list_trials(opt_id, segment)
+
+    @app.post("/api/v1/optimizations/{opt_id}/cancel")
+    def cancel_optimization(opt_id: str) -> dict:
+        """Cancel a queued or running optimization (completed trials are kept)."""
+        _get_opt(opt_id)
+        if not jobs.cancel(opt_id):
+            raise ApiError(409, "not_cancellable", "The optimization has already finished.")
+        jobs.wait(opt_id, 10)
+        return _get_opt(opt_id)
+
+    @app.post("/api/v1/optimizations/{opt_id}/promote", status_code=201)
+    def promote(opt_id: str, body: PromoteBody) -> dict:
+        """Save a parameter set as the defaults of a new strategy version (and optionally backtest it)."""
+        opt = _get_opt(opt_id)
+        if not opt.get("strategy_id"):
+            raise ApiError(409, "no_strategy", "This optimization ran on an inline spec; save the strategy first.")
+        strategy = _get_strategy(opt["strategy_id"])
+        spec = dict(strategy["latest"]["spec"])
+        params = dict(spec.get("parameters") or {})
+        unknown = set(body.params) - set(params)
+        if unknown:
+            raise ApiError(422, "unknown_parameter", f"Unknown parameters: {sorted(unknown)}.")
+        for name, value in body.params.items():
+            p = dict(params[name])
+            p["default"] = int(round(value)) if p["type"] == "int" else value
+            params[name] = p
+        spec["parameters"] = params
+        validated, _ = validate_spec(spec)
+        note = body.change_note or ("Promoted from optimization " + opt_id + ": "
+                                    + ", ".join(f"{k}={v}" for k, v in body.params.items()))
+        ver = store.add_version(strategy["id"], validated.model_dump(mode="json", by_alias=True, exclude_none=True), note)
+        out: dict[str, Any] = {"version": ver, "run": None}
+        if body.run_backtest:
+            run_cfg = RunConfig.model_validate(opt["run_config"])
+            run_id = new_id("run")
+            store.save_run({
+                "id": run_id, "strategy_id": strategy["id"], "strategy_version_id": ver["id"],
+                "strategy_name": validated.metadata.name, "version": ver["version"], "symbol": run_cfg.symbol.upper(),
+                "start": run_cfg.start.isoformat(), "end": run_cfg.end.isoformat() if run_cfg.end else None,
+                "params": {**{k: v["default"] for k, v in params.items()}}, "run_config": run_cfg.model_dump(mode="json"),
+                "status": "queued", "progress": 0.0, "progress_msg": "Queued",
+            })
+            jobs.submit(run_id, (ver["spec"], None, run_cfg.model_dump(mode="json"), str(store.run_folder(run_id))))
+            out["run"] = store.get_run(run_id)
+        return out
 
     @app.get("/api/v1/runs/{run_id}/report.xlsx")
     def run_xlsx(run_id: str) -> Response:
