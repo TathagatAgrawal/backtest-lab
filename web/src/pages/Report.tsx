@@ -87,6 +87,8 @@ export default function Report() {
           <div className="muted">
             {fmtDate(String(run.manifest?.data?.first_bar ?? run.start))} → {fmtDate(String(run.manifest?.data?.last_bar ?? run.end ?? ""))} · daily bars ·
             capital ${run.run_config.initial_capital.toLocaleString()} · commission {(run.run_config.commission_pct * 100).toFixed(3)}% ·
+            {(run.run_config.fill_timing ?? "on_close") === "on_close" ? " close fills" : " next-open fills"} · slippage {run.run_config.slippage_bps ?? 0} bps
+            {run.run_config.spread_bps ? ` + spread ${run.run_config.spread_bps} bps` : ""} ·
             run {run.id} · {run.duration_ms} ms
           </div>
         </div>

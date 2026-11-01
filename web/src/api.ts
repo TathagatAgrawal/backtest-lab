@@ -158,6 +158,9 @@ export interface RunConfig {
   end?: string | null;
   initial_capital: number;
   commission_pct: number;
+  fill_timing: "next_open" | "on_close";
+  slippage_bps: number;
+  spread_bps: number;
   seed?: number;
 }
 

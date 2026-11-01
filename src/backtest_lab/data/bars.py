@@ -21,6 +21,7 @@ import time
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from backtest_lab.settings import data_dir
@@ -73,6 +74,28 @@ def normalize(df: pd.DataFrame, symbol: str = "SPY") -> pd.DataFrame:
         df.loc[bad, "high"] = df.loc[bad, ["open", "high", "close"]].max(axis=1)
         df.loc[bad, "low"] = df.loc[bad, ["open", "low", "close"]].min(axis=1)
     return df
+
+
+def session_open_ts(index: pd.DatetimeIndex, symbol: str) -> pd.DatetimeIndex:
+    """Timestamp at which each daily bar opens, used to execute next-open orders.
+
+    US listings open at 09:30 New York on the bar's trading date. For other markets
+    (stamped at 00:00 UTC of the next day) the open is taken as the start of the
+    trading date. Every open is forced strictly after the previous bar's close and
+    strictly before its own bar's close, so the open quote can never reveal a bar early.
+    """
+    if is_us_listing(symbol):
+        local = index.tz_convert("America/New_York")
+        opens = (local.normalize() + pd.Timedelta(hours=9, minutes=30)).tz_convert("UTC")
+    else:
+        opens = index - pd.Timedelta(days=1)
+    ns = opens.asi8.copy()
+    closes = index.asi8
+    prev = np.concatenate([[np.iinfo("int64").min + 1], closes[:-1]])
+    ns = np.maximum(ns, prev + 1)
+    if (ns >= closes).any():
+        raise ValueError("A session open is not before its bar close; check bar timestamps.")
+    return pd.DatetimeIndex(ns, tz="UTC").as_unit("ns")
 
 
 def _download(symbol: str) -> pd.DataFrame:

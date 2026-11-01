@@ -168,3 +168,4 @@ main { flex: 1; }
   .builder-body, .split { grid-template-columns: 1fr; }
   .builder-side .panel:first-child { margin-top: 12px; }
 }
+.form-grid .span2 { grid-column: span 2; }

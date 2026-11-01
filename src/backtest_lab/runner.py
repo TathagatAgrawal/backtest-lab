@@ -21,18 +21,29 @@ from backtest_lab.metrics import return_metrics, trade_metrics
 from backtest_lab.spec.models import RunConfig
 from backtest_lab.spec.validate import validate_spec, warmup_bars
 
-ASSUMPTIONS = {
-    "engine": "NautilusTrader (event-driven, bar-based execution)",
-    "fill_timing": "Signals are evaluated at each bar's close; market orders fill at that bar's close.",
-    "intrabar_path": "Stops/targets/trailing stops are native engine orders; within a bar the engine "
-    "visits the high or low nearest the open first (adaptive heuristic).",
-    "gaps": "A stop that the next bar opens beyond fills at the gap price, not the stop price.",
-    "slippage": "None in this version (planned: basis-point slippage via a custom fill model).",
-    "sizing": "Percent of equity, whole shares, decided with the signal bar's close; only when flat.",
-    "data": "Yahoo Finance daily bars, split- and dividend-adjusted (total return). Personal use only.",
-    "shorts": "Margin account at 1x leverage when shorting is enabled; no borrow costs.",
-    "end_of_test": "Open positions are closed at the last bar's close.",
-}
+def assumptions(run: RunConfig) -> dict[str, str]:
+    """Human-readable execution assumptions for this run, shown on every report."""
+    if run.fill_timing == "next_open":
+        timing = ("Signals are evaluated at each bar's close using only that bar and earlier data; orders are "
+                  "submitted at the next bar's open and fill at the open price (plus slippage).")
+    else:
+        timing = ("Signals are evaluated at each bar's close; market orders fill at that same close "
+                  "(optimistic: in reality you cannot see the close and trade at it).")
+    cost = run.slippage_bps + run.spread_bps / 2
+    return {
+        "engine": "NautilusTrader (event-driven, bar-based execution)",
+        "fill_timing": timing,
+        "slippage": (f"{run.slippage_bps:g} bps slippage + {run.spread_bps / 2:g} bps half-spread = {cost:g} bps against "
+                     "every market order (entries, signal exits, end-of-test close)."),
+        "commission": f"{run.commission_pct * 100:g}% of traded value per fill.",
+        "stops_and_targets": ("Native engine orders anchored to the entry fill price. An intrabar move fills at the "
+                              "stop/limit price; a gap fills at the open. No extra slippage on stops (optimistic)."),
+        "intrabar_path": "Within a bar the engine visits the high or low nearest the open first (adaptive heuristic).",
+        "sizing": "Percent of equity in whole shares, net of expected costs; entries only when flat.",
+        "data": "Yahoo Finance daily bars, split- and dividend-adjusted (total return). Personal use only.",
+        "shorts": "Margin account at 1x leverage when shorting is enabled; no borrow costs.",
+        "end_of_test": "Open positions are closed at the last bar's close.",
+    }
 
 
 @dataclass
@@ -54,7 +65,7 @@ def execute_backtest(spec_raw: dict, params: dict | None, run: RunConfig) -> Bac
     warm = warmup_bars(spec, values)
     bars, first = load_bars(run.symbol, run.start, run.end, warm)
     plan = compile_plan(spec, values, bars, trade_start=first)
-    result = run_nautilus(run.symbol.upper(), bars, plan, run.initial_capital, run.commission_pct, run.seed)
+    result = run_nautilus(run.symbol.upper(), bars, plan, run)
     window = bars.loc[bars.index >= first]
     equity = result.equity.copy()
     bench = run.initial_capital * window["close"] / window["close"].iloc[0]
@@ -84,7 +95,7 @@ def execute_backtest(spec_raw: dict, params: dict | None, run: RunConfig) -> Bac
             "bars": len(window),
             "warmup_bars": warm,
         },
-        "assumptions": ASSUMPTIONS,
+        "assumptions": assumptions(run),
         "created_at": dt.datetime.now(dt.UTC).isoformat(),
     }
     return BacktestOutput(metrics, bench_metrics, result.trades, equity, result.fills, run_warnings, manifest)

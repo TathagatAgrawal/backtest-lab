@@ -19,7 +19,16 @@ import { Ctx, indicatorDef } from "../builder/shared";
 import { PriceChart, type Marker, type Overlay } from "../charts";
 import { ErrorBox, FieldErrors, fmt, fmtDate, Markdown } from "../util";
 
-const DEFAULT_RUN: RunConfig = { symbol: "SPY", start: "2010-01-01", end: "", initial_capital: 100000, commission_pct: 0.0005 };
+const DEFAULT_RUN: RunConfig = {
+  symbol: "SPY",
+  start: "2010-01-01",
+  end: "",
+  initial_capital: 100000,
+  commission_pct: 0.0005,
+  fill_timing: "next_open",
+  slippage_bps: 5,
+  spread_bps: 0,
+};
 
 /** Stable JSON for dirty-checking. */
 const canon = (s: unknown) => JSON.stringify(s);
@@ -319,6 +328,23 @@ export default function Builder() {
                     value={+(run.commission_pct * 100).toFixed(4)}
                     onChange={(e) => setRun({ ...run, commission_pct: Number(e.target.value) / 100 })}
                   />
+                </label>
+                <label title="Market-order cost added against you on every entry and signal exit.">
+                  Slippage (bps)
+                  <input type="number" min={0} step="1" value={run.slippage_bps}
+                    onChange={(e) => setRun({ ...run, slippage_bps: Math.max(0, Number(e.target.value)) })} />
+                </label>
+                <label title="Bid-ask spread; half of it is paid on every market order.">
+                  Spread (bps)
+                  <input type="number" min={0} step="1" value={run.spread_bps}
+                    onChange={(e) => setRun({ ...run, spread_bps: Math.max(0, Number(e.target.value)) })} />
+                </label>
+                <label className="span2" title="When orders decided at a bar's close are executed.">
+                  Fills
+                  <select value={run.fill_timing} onChange={(e) => setRun({ ...run, fill_timing: e.target.value as RunConfig["fill_timing"] })}>
+                    <option value="next_open">Next bar's open (realistic)</option>
+                    <option value="on_close">Same bar's close (optimistic)</option>
+                  </select>
                 </label>
               </div>
               <div className="row">

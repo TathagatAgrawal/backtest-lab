@@ -210,6 +210,9 @@ class RunConfig(_Strict):
     end: dt.date | None = None
     initial_capital: float = Field(default=100_000, gt=0)
     commission_pct: float = Field(default=0.0005, ge=0, le=0.05)
+    fill_timing: Literal["next_open", "on_close"] = "next_open"
+    slippage_bps: float = Field(default=5.0, ge=0, le=500)
+    spread_bps: float = Field(default=0.0, ge=0, le=1000)
     seed: int = 42
 
 
