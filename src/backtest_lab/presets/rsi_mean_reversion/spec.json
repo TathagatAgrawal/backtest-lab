@@ -1,0 +1,25 @@
+{
+  "spec_version": "1.0",
+  "kind": "strategy",
+  "metadata": {"name": "RSI Mean Reversion", "description": "Buy short-term oversold dips while the long-term trend is up; sell when RSI recovers.", "tags": ["mean-reversion", "preset"], "preset_id": "rsi_mean_reversion"},
+  "parameters": {
+    "rsi_len": {"type": "int", "default": 2, "min": 2, "max": 30, "step": 1, "label": "RSI length"},
+    "oversold": {"type": "float", "default": 10, "min": 2, "max": 40, "step": 1, "label": "Oversold level"},
+    "exit_level": {"type": "float", "default": 70, "min": 50, "max": 95, "step": 5, "label": "Exit level"},
+    "trend_len": {"type": "int", "default": 200, "min": 50, "max": 300, "step": 10, "label": "Trend filter SMA"}
+  },
+  "parameter_constraints": ["oversold < exit_level"],
+  "indicators": [
+    {"id": "rsi", "fn": "RSI", "inputs": {"source": "close"}, "params": {"length": {"param": "rsi_len"}}},
+    {"id": "trend", "fn": "SMA", "inputs": {"source": "close"}, "params": {"length": {"param": "trend_len"}}}
+  ],
+  "rules": {
+    "long_entry": {"id": "e", "all": [
+      {"id": "e1", "op": "gt", "left": {"price": "close"}, "right": {"ind": "trend"}},
+      {"id": "e2", "op": "lt", "left": {"ind": "rsi"}, "right": {"param": "oversold"}}
+    ]},
+    "long_exit": {"id": "x1", "op": "gt", "left": {"ind": "rsi"}, "right": {"param": "exit_level"}}
+  },
+  "risk": {"allow_short": false},
+  "sizing": {"method": "percent_equity", "value": 0.95}
+}

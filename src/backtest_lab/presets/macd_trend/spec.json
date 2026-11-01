@@ -1,0 +1,29 @@
+{
+  "spec_version": "1.0",
+  "kind": "strategy",
+  "metadata": {"name": "MACD Trend", "description": "Enter when the MACD line crosses above its signal line while above zero; exit on the opposite cross. Long and short.", "tags": ["trend", "momentum", "preset"], "preset_id": "macd_trend"},
+  "parameters": {
+    "fast": {"type": "int", "default": 12, "min": 5, "max": 30, "step": 1},
+    "slow": {"type": "int", "default": 26, "min": 15, "max": 60, "step": 1},
+    "signal": {"type": "int", "default": 9, "min": 3, "max": 20, "step": 1},
+    "sl_pct": {"type": "float", "default": 0.07, "min": 0.02, "max": 0.2, "step": 0.01, "label": "Stop loss (fraction)"}
+  },
+  "parameter_constraints": ["fast < slow"],
+  "indicators": [
+    {"id": "macd", "fn": "MACD", "inputs": {"source": "close"}, "params": {"fast": {"param": "fast"}, "slow": {"param": "slow"}, "signal": {"param": "signal"}}}
+  ],
+  "rules": {
+    "long_entry": {"id": "le", "all": [
+      {"id": "le1", "op": "crosses_above", "left": {"ind": "macd", "output": "macd"}, "right": {"ind": "macd", "output": "signal"}},
+      {"id": "le2", "op": "gt", "left": {"ind": "macd", "output": "macd"}, "right": {"const": 0}}
+    ]},
+    "long_exit": {"id": "lx", "op": "crosses_below", "left": {"ind": "macd", "output": "macd"}, "right": {"ind": "macd", "output": "signal"}},
+    "short_entry": {"id": "se", "all": [
+      {"id": "se1", "op": "crosses_below", "left": {"ind": "macd", "output": "macd"}, "right": {"ind": "macd", "output": "signal"}},
+      {"id": "se2", "op": "lt", "left": {"ind": "macd", "output": "macd"}, "right": {"const": 0}}
+    ]},
+    "short_exit": {"id": "sx", "op": "crosses_above", "left": {"ind": "macd", "output": "macd"}, "right": {"ind": "macd", "output": "signal"}}
+  },
+  "risk": {"allow_short": true, "stop_loss": {"type": "percent", "value": {"param": "sl_pct"}}},
+  "sizing": {"method": "percent_equity", "value": 0.9}
+}

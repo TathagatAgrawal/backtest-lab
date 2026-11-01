@@ -1,0 +1,20 @@
+{
+  "spec_version": "1.0",
+  "kind": "strategy",
+  "metadata": {"name": "Donchian Breakout", "description": "Turtle-style breakout: buy a new N-day high, exit on a new M-day low.", "tags": ["breakout", "trend", "preset"], "preset_id": "donchian_breakout"},
+  "parameters": {
+    "entry_len": {"type": "int", "default": 55, "min": 10, "max": 120, "step": 5, "label": "Entry channel (bars)"},
+    "exit_len": {"type": "int", "default": 20, "min": 5, "max": 60, "step": 5, "label": "Exit channel (bars)"}
+  },
+  "parameter_constraints": ["exit_len < entry_len"],
+  "indicators": [
+    {"id": "upper", "fn": "HIGHEST", "inputs": {"source": "high"}, "params": {"length": {"param": "entry_len"}}},
+    {"id": "lower", "fn": "LOWEST", "inputs": {"source": "low"}, "params": {"length": {"param": "exit_len"}}}
+  ],
+  "rules": {
+    "long_entry": {"id": "e1", "op": "gt", "left": {"price": "close"}, "right": {"ind": "upper", "shift": 1}},
+    "long_exit": {"id": "x1", "op": "lt", "left": {"price": "close"}, "right": {"ind": "lower", "shift": 1}}
+  },
+  "risk": {"allow_short": false},
+  "sizing": {"method": "percent_equity", "value": 0.95}
+}
