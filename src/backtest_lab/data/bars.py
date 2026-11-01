@@ -118,10 +118,13 @@ def load_bars(symbol: str, start: dt.date, end: dt.date | None, warmup_bars: int
     Returns the bars and the UTC timestamp of the first bar inside the requested window.
     """
     df = fetch_cached(symbol.upper())
+    # Bars are stamped at their close: during the trading date for US listings, or at 00:00 UTC of the
+    # next day elsewhere. So the window is (start 00:00 UTC, end+1 00:00 UTC], which selects exactly
+    # the bars whose trading date falls in [start, end] under both conventions.
     start_ts = pd.Timestamp(start).tz_localize("UTC")
     if end is not None:
-        df = df[df.index < pd.Timestamp(end + dt.timedelta(days=1)).tz_localize("UTC")]
-    in_window = df.index[df.index >= start_ts]
+        df = df[df.index <= pd.Timestamp(end + dt.timedelta(days=1)).tz_localize("UTC")]
+    in_window = df.index[df.index > start_ts]
     if len(in_window) < 2:
         first = df.index[0].date() if len(df) else None
         last = df.index[-1].date() if len(df) else None

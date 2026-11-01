@@ -15,3 +15,4 @@ wheels/
 # Frontend
 web/node_modules/
 src/backtest_lab/api/static/
+web/tsconfig.tsbuildinfo

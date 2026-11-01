@@ -254,7 +254,11 @@ export default function Builder() {
                     className="btn"
                     onClick={() => {
                       try {
-                        setSpec(JSON.parse(jsonText));
+                        const parsed = JSON.parse(jsonText);
+                        if (!parsed || typeof parsed !== "object" || typeof parsed.metadata?.name !== "string") {
+                          throw new Error("The spec must be a JSON object with metadata.name.");
+                        }
+                        setSpec(parsed);
                         setJsonError(null);
                       } catch (e) {
                         setJsonError(String(e));
