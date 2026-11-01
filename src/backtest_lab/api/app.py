@@ -7,6 +7,7 @@ an ``errors`` list of ``{loc, code, message, hint}`` (docs/DESIGN.md §9.4).
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import logging
 import os
@@ -497,7 +498,9 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
         if not opt.get("strategy_id"):
             raise ApiError(409, "no_strategy", "This optimization ran on an inline spec; save the strategy first.")
         strategy = _get_strategy(opt["strategy_id"])
-        spec = dict(strategy["latest"]["spec"])
+        # Build on the version that was optimized, not whatever is latest: the parameters were tuned for its rules.
+        base_version = store.get_version(opt["strategy_version_id"]) if opt.get("strategy_version_id") else None
+        spec = copy.deepcopy((base_version or strategy["latest"])["spec"])
         params = dict(spec.get("parameters") or {})
         unknown = set(body.params) - set(params)
         if unknown:
@@ -508,7 +511,8 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
             params[name] = p
         spec["parameters"] = params
         validated, _ = validate_spec(spec)
-        note = body.change_note or ("Promoted from optimization " + opt_id + ": "
+        based_on = f" (based on v{base_version['version']})" if base_version else ""
+        note = body.change_note or ("Promoted from optimization " + opt_id + based_on + ": "
                                     + ", ".join(f"{k}={v}" for k, v in body.params.items()))
         ver = store.add_version(strategy["id"], validated.model_dump(mode="json", by_alias=True, exclude_none=True), note)
         out: dict[str, Any] = {"version": ver, "run": None}

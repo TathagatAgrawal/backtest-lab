@@ -101,3 +101,24 @@ def test_optimization_rejects_bad_space(client):
     r = client.post("/api/v1/optimizations", json={"spec": spec, "config": {"space": {"nope": {}}},
                                                      "run_config": {"symbol": "SPY"}})
     assert r.status_code == 422 and r.json()["code"] == "invalid_search_space"
+
+
+def test_promote_builds_on_the_optimized_version(client):
+    """Promoting uses the optimized version's rules even if the strategy changed since."""
+    s = client.post("/api/v1/strategies", json={"from_preset": "sma_crossover"}).json()
+    body = {"strategy_id": s["id"],
+            "config": {"method": "grid", "top_k": 0, "validation": {"mode": "none"},
+                       "space": {"fast": {"min": 10, "max": 20, "step": 10}, "slow": {"min": 50, "max": 50},
+                                 "sl_pct": {"include": False}}},
+            "run_config": {"symbol": "SPY", "start": "2015-06-01"}}
+    opt = client.post("/api/v1/optimizations?wait=120", json=body).json()
+    edited = s["latest"]["spec"]
+    edited["metadata"]["name"] = "Edited after optimizing"
+    edited["risk"]["stop_loss"] = None
+    client.post(f"/api/v1/strategies/{s['id']}/versions", json={"spec": edited})
+    p = client.post(f"/api/v1/optimizations/{opt['id']}/promote",
+                    json={"params": opt["summary"]["best_params"], "run_backtest": False}).json()
+    assert p["version"]["version"] == 3
+    assert p["version"]["spec"]["metadata"]["name"] == "SMA Crossover"
+    assert p["version"]["spec"]["risk"]["stop_loss"] is not None
+    assert "based on v1" in p["version"]["change_note"]

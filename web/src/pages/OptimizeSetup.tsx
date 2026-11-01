@@ -11,9 +11,12 @@ const DEFAULT_RUN: RunConfig = {
 };
 const SECONDS_PER_TRIAL = 0.15;
 
-/** Number of values a numeric range produces in a grid. */
-function gridCount(r: ParamRange, type: string): number {
-  if (!r.include || r.min == null || r.max == null || r.max < r.min) return 1;
+/** Number of values a parameter contributes to a grid. */
+function gridCount(r: ParamRange, type: string, choices?: string[] | null): number {
+  if (!r.include) return 1;
+  if (type === "bool") return 2;
+  if (type === "choice") return Math.max(1, choices?.length ?? 1);
+  if (r.min == null || r.max == null || r.max < r.min) return 1;
   const step = r.step || (type === "int" ? 1 : 0);
   return step ? Math.floor((r.max - r.min) / step + 1e-9) + 1 : 10;
 }
@@ -49,7 +52,11 @@ export default function OptimizeSetup() {
 
   const params = strategy?.latest?.spec.parameters ?? {};
   const grid = useMemo(
-    () => Object.entries(cfg.space).reduce((n, [name, r]) => n * gridCount(r, params[name]?.type ?? "float"), 1),
+    () =>
+      Object.entries(cfg.space).reduce(
+        (n, [name, r]) => n * gridCount(r, params[name]?.type ?? "float", params[name]?.choices),
+        1,
+      ),
     [cfg.space, params],
   );
   const included = Object.values(cfg.space).filter((r) => r.include).length;
@@ -164,7 +171,7 @@ export default function OptimizeSetup() {
                     ) : (
                       <td colSpan={3} className="muted small">{p?.type === "bool" ? "true / false" : (p?.choices ?? []).join(", ")}</td>
                     )}
-                    <td>{r.include ? gridCount(r, p?.type ?? "float") : "—"}</td>
+                    <td>{r.include ? gridCount(r, p?.type ?? "float", p?.choices) : "—"}</td>
                   </tr>
                 );
               })}
