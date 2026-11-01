@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, type Catalog, type Run } from "../api";
 import { DrawdownChart, EquityChart, PriceChart, type Bars, type Marker } from "../charts";
-import { ErrorBox, fmt, fmtDate } from "../util";
+import { ErrorBox, fmt, fmtDate, money } from "../util";
 
 interface TradeRow {
   trade_id: number;
@@ -39,22 +39,48 @@ export default function Report() {
   const [prices, setPrices] = useState<Bars | null>(null);
   const [error, setError] = useState<unknown>(null);
 
+  const [cancelling, setCancelling] = useState(false);
+
   useEffect(() => {
-    (async () => {
-      const [r, c] = await Promise.all([api.run(id), api.catalog()]);
+    let alive = true;
+    let timer: number | undefined;
+    const load = async () => {
+      const [r, c] = await Promise.all([api.run(id), catalog ? Promise.resolve(catalog) : api.catalog()]);
+      if (!alive) return;
       setRun(r);
       setCatalog(c);
+      if (r.status === "queued" || r.status === "running") {
+        timer = window.setTimeout(() => load().catch(setError), 500); // poll until finished
+        return;
+      }
       if (r.status !== "succeeded") return;
       const [t, e, p] = await Promise.all([
         api.artifact<TradeRow[]>(id, "trades"),
         api.artifact<EquityRow[]>(id, "equity"),
         api.artifact<Bars>(id, "prices"),
       ]);
+      if (!alive) return;
       setTrades(t);
       setEquity(e);
       setPrices(p);
-    })().catch(setError);
-  }, [id]);
+    };
+    load().catch(setError);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const cancel = async () => {
+    setCancelling(true);
+    try {
+      setRun(await api.cancelRun(id));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const eqTime = useMemo(() => equity.map((e) => secs(e.timestamp)), [equity]);
   const markers: Marker[] = useMemo(
@@ -69,6 +95,8 @@ export default function Report() {
   if (error) return <div className="page"><ErrorBox error={error} /></div>;
   if (!run || !catalog) return <div className="page">Loading…</div>;
   const info = catalog.metrics;
+  const ccy = run.currency ?? run.manifest?.currency ?? "USD";
+  const symName = run.symbol_name ?? run.manifest?.symbol?.name;
   const m = run.metrics ?? {};
   const b = run.benchmark_metrics ?? {};
   const groups = [...new Set(Object.values(info).map((i) => i.group))];
@@ -83,13 +111,15 @@ export default function Report() {
           <h1>
             {run.strategy_name}
             {run.version ? <span className="muted"> v{run.version}</span> : null} · {run.symbol}
+            {symName && <span className="muted subtitle"> {symName}</span>}
           </h1>
           <div className="muted">
             {fmtDate(String(run.manifest?.data?.first_bar ?? run.start))} → {fmtDate(String(run.manifest?.data?.last_bar ?? run.end ?? ""))} · daily bars ·
-            capital ${run.run_config.initial_capital.toLocaleString()} · commission {(run.run_config.commission_pct * 100).toFixed(3)}% ·
+            capital {money(run.run_config.initial_capital, ccy)} · commission {(run.run_config.commission_pct * 100).toFixed(3)}% ·
             {(run.run_config.fill_timing ?? "on_close") === "on_close" ? " close fills" : " next-open fills"} · slippage {run.run_config.slippage_bps ?? 0} bps
             {run.run_config.spread_bps ? ` + spread ${run.run_config.spread_bps} bps` : ""} ·
-            run {run.id} · {run.duration_ms} ms
+            run {run.id}
+            {run.duration_ms ? ` · ${run.duration_ms} ms` : ""}
           </div>
         </div>
         <div className="row">
@@ -98,8 +128,11 @@ export default function Report() {
               Open strategy
             </Link>
           )}
-          {run.files && (
+          {run.status === "succeeded" && run.files && (
             <>
+              <a className="btn" href={api.xlsxUrl(run.id)}>
+                Excel report
+              </a>
               <a className="btn secondary" href={api.csvUrl(run.id, "trades")}>
                 Trades CSV
               </a>
@@ -111,7 +144,39 @@ export default function Report() {
         </div>
       </div>
 
-      {run.status === "failed" && <ErrorBox error={new Error(run.error?.message ?? "Run failed")} />}
+      {(run.status === "queued" || run.status === "running") && (
+        <section className="panel progress-panel">
+          <div className="row-between">
+            <div>
+              <strong>{run.status === "queued" ? "Queued" : "Running"}</strong>
+              <span className="muted"> · {run.progress_msg ?? ""}</span>
+            </div>
+            <button className="btn danger" disabled={cancelling} onClick={cancel}>
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </button>
+          </div>
+          <div className="progress">
+            <div className="progress-bar" style={{ width: `${Math.round((run.progress ?? 0) * 100)}%` }} />
+          </div>
+        </section>
+      )}
+      {run.status === "failed" && (
+        <div className="error-box">
+          <strong>The backtest failed.</strong> {run.error?.message}
+          {run.error?.hint && <div className="hint">{run.error.hint}</div>}
+        </div>
+      )}
+      {(run.status === "cancelled" || run.status === "interrupted") && (
+        <div className="warn-box">
+          This run was {run.status}. {run.progress_msg}
+          {run.strategy_id && (
+            <>
+              {" "}
+              <Link to={`/strategies/${run.strategy_id}`}>Open the strategy</Link> to run it again.
+            </>
+          )}
+        </div>
+      )}
       {(run.warnings ?? []).length > 0 && (
         <div className="warn-box">
           {(run.warnings ?? []).map((w, i) => (
@@ -129,9 +194,9 @@ export default function Report() {
               <div className="kpi" key={k}>
                 <div className="kpi-label">{info[k]?.label ?? k}</div>
                 <div className={`kpi-value ${typeof m[k] === "number" && ["total_return", "cagr"].includes(k) ? ((m[k] as number) >= 0 ? "pos" : "neg") : ""}`}>
-                  {fmt(m[k], info[k]?.fmt)}
+                  {fmt(m[k], info[k]?.fmt, ccy)}
                 </div>
-                {k in b && <div className="kpi-bench">Buy &amp; hold: {fmt(b[k], info[k]?.fmt)}</div>}
+                {k in b && <div className="kpi-bench">Buy &amp; hold: {fmt(b[k], info[k]?.fmt, ccy)}</div>}
               </div>
             ))}
           </div>
@@ -185,7 +250,7 @@ export default function Report() {
                       <td>{fmtDate(t.exit_time)}</td>
                       <td className="right">{t.exit_price.toFixed(2)}</td>
                       <td className="right">{t.quantity}</td>
-                      <td className={`right ${t.net_pnl >= 0 ? "pos" : "neg"}`}>{fmt(t.net_pnl, "money")}</td>
+                      <td className={`right ${t.net_pnl >= 0 ? "pos" : "neg"}`}>{fmt(t.net_pnl, "money", ccy)}</td>
                       <td className={`right ${t.return_pct >= 0 ? "pos" : "neg"}`}>{fmt(t.return_pct, "pct")}</td>
                       <td className="right">{t.bars_held}</td>
                       <td>{t.exit_reason.replace("_", " ")}</td>
@@ -214,9 +279,9 @@ export default function Report() {
                       .filter(([, i]) => i.group === g)
                       .map(([k, i]) => (
                         <tr key={k}>
-                          <td>{i.label}</td>
-                          <td className="right">{fmt(m[k], i.fmt)}</td>
-                          <td className="right">{k in b ? fmt(b[k], i.fmt) : ""}</td>
+                          <td>{i.label.replace(" ($)", "").replace(" ($/trade)", " (per trade)")}</td>
+                          <td className="right">{fmt(m[k], i.fmt, ccy)}</td>
+                          <td className="right">{k in b ? fmt(b[k], i.fmt, ccy) : ""}</td>
                           <td className="muted small">{i.source}</td>
                         </tr>
                       ))}

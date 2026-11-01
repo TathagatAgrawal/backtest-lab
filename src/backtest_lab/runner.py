@@ -20,6 +20,7 @@ from backtest_lab.engine.nautilus_backend import run_nautilus
 from backtest_lab.metrics import return_metrics, trade_metrics
 from backtest_lab.spec.models import RunConfig
 from backtest_lab.spec.validate import validate_spec, warmup_bars
+from backtest_lab.symbols.info import symbol_currency, symbol_info
 
 def assumptions(run: RunConfig) -> dict[str, str]:
     """Human-readable execution assumptions for this run, shown on every report."""
@@ -59,13 +60,24 @@ class BacktestOutput:
     manifest: dict
 
 
-def execute_backtest(spec_raw: dict, params: dict | None, run: RunConfig) -> BacktestOutput:
-    """Run one backtest end to end and return in-memory results."""
+def execute_backtest(spec_raw: dict, params: dict | None, run: RunConfig, progress=None) -> BacktestOutput:
+    """Run one backtest end to end and return in-memory results.
+
+    ``progress(fraction, message)`` is called between stages when given.
+    """
+    report = progress or (lambda frac, msg: None)
     spec, values = validate_spec(spec_raw, params)
     warm = warmup_bars(spec, values)
-    bars, first = load_bars(run.symbol, run.start, run.end, warm)
+    symbol = run.symbol.upper()
+    report(0.05, "Loading market data")
+    bars, first = load_bars(symbol, run.start, run.end, warm)
+    currency = symbol_currency(symbol)
+    meta = symbol_info(symbol, online=False)
+    report(0.3, "Computing indicators and signals")
     plan = compile_plan(spec, values, bars, trade_start=first)
-    result = run_nautilus(run.symbol.upper(), bars, plan, run)
+    report(0.45, "Simulating with NautilusTrader")
+    result = run_nautilus(symbol, bars, plan, run, currency=currency)
+    report(0.85, "Computing metrics")
     window = bars.loc[bars.index >= first]
     equity = result.equity.copy()
     bench = run.initial_capital * window["close"] / window["close"].iloc[0]
@@ -87,6 +99,8 @@ def execute_backtest(spec_raw: dict, params: dict | None, run: RunConfig) -> Bac
         "spec": spec.model_dump(mode="json", by_alias=True),
         "params": values,
         "run_config": run.model_dump(mode="json"),
+        "currency": currency,
+        "symbol": {k: meta.get(k) for k in ("symbol", "name", "exchange", "type", "country", "sector", "industry", "market")},
         "data": {
             "provider": "yfinance",
             "adjustment": "total_return",
@@ -127,9 +141,11 @@ def write_results_csv(out: BacktestOutput, folder: Path) -> dict[str, str]:
     return written
 
 
-def run_and_store(spec_raw: dict, params: dict | None, run: dict[str, Any], folder: str) -> dict:
-    """Process-pool entry point: run a backtest, write CSVs, return a JSON-safe summary."""
-    out = execute_backtest(spec_raw, params, RunConfig.model_validate(run))
+def run_and_store(spec_raw: dict, params: dict | None, run: dict[str, Any], folder: str, progress=None) -> dict:
+    """Worker entry point: run a backtest, write CSVs, return a JSON-safe summary."""
+    out = execute_backtest(spec_raw, params, RunConfig.model_validate(run), progress)
+    if progress:
+        progress(0.95, "Writing results")
     files = write_results_csv(out, Path(folder))
     return {
         "metrics": out.metrics,
@@ -137,4 +153,6 @@ def run_and_store(spec_raw: dict, params: dict | None, run: dict[str, Any], fold
         "warnings": out.warnings,
         "manifest": out.manifest,
         "files": files,
+        "currency": out.manifest["currency"],
+        "symbol_name": out.manifest["symbol"].get("name"),
     }

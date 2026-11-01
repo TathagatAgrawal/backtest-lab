@@ -10,10 +10,12 @@ Included:
 
 - **Six starter strategies** with tutorials: Buy & Hold, SMA Crossover, RSI Mean Reversion, Bollinger Breakout, MACD Trend (long/short), Donchian Breakout.
 - **Strategy builder**: parameters (link any number to a tunable parameter with `{x}`), indicators (24 TA-Lib indicators), ALL/ANY/NOT condition trees with comparisons, crossovers and rising/falling tests, stop loss / take profit / trailing stop, position sizing, a JSON tab, live validation with located errors, immutable versions, and a signal preview chart.
-- **Backtests** of one symbol on daily bars through NautilusTrader, with a report (KPIs vs buy & hold, equity, drawdown, trades on the price chart, trade log, all metrics, assumptions), CSV results, and a history page.
+- **Symbol search**: fuzzy search on ticker or company name over about 15,000 US and NSE (India) securities, built from the exchanges' official symbol files, with Yahoo search as an online fallback (e.g. BSE `.BO`). Shows exchange, type, currency, sector, market cap and session times.
+- **Indian stocks** run in INR with NSE/BSE session times (09:15–15:30 Kolkata); US stocks run in USD.
+- **Backtests** of one symbol on daily bars through NautilusTrader, run in background worker processes with live progress and cancellation. The report shows KPIs vs buy & hold, equity, drawdown, trades on the price chart, trade log, all metrics and assumptions. Results are stored as CSV, with an **Excel report** (summary, filterable trade log, monthly returns, metrics, equity, assumptions) and a history page.
 - **REST API** under `/api/v1` (OpenAPI docs at `/docs`).
 
-Not yet included (deliberately): authentication, MCP server, optimization, multi-timeframe and multi-symbol runs, slippage modelling, Excel/PDF exports. See the roadmap in the design doc.
+Not yet included (deliberately): authentication, MCP server, optimization, multi-timeframe and multi-symbol runs, PDF export. See the roadmap in the design doc.
 
 ## Run it
 
@@ -35,12 +37,25 @@ For frontend development, run `uv run backtest-lab serve` and `cd web && pnpm de
 uv run pytest -q
 ```
 
-The suite runs without network access (synthetic data). It covers spec validation, look-ahead tests (truncating future data never changes past indicator values or signals, for every indicator and preset), engine scenarios with hand-computed fills (stop loss intrabar and on gaps, take profit, trailing stop, same-bar reversal, commissions and accounting reconciliation), and the API end to end.
+The suite runs without network access (synthetic data). It covers:
+
+- spec validation;
+- look-ahead tests: truncating future data never changes past indicator values or signals, for every indicator and preset;
+- engine scenarios with hand-computed fills: next-open timing, slippage, stops intrabar and on gaps, take profit, trailing stop, reversals, cost-aware sizing, accounting reconciliation;
+- **cross-validation against vectorbt**, an independent engine (`tests/crossval`, with documented known differences);
+- **golden regression results** for every preset (`tests/golden`; regenerate deliberately with `--update-goldens`);
+- the background job manager (real worker processes, cancellation), the symbol directory and search, the Excel export, and the API end to end.
 
 ## Execution model (this version)
 
-- Rules are evaluated at each daily bar's close; market orders fill at that close (NautilusTrader's native behaviour).
-- Stops, targets and trailing stops are native NautilusTrader orders, placed after the entry fills and anchored to the fill price. Intrabar moves through a stop fill at the stop price; gaps fill at the open.
+- Rules are evaluated at each daily bar's close, using only that bar and earlier data.
+- **Default fills: next bar's open.** An opening quote is injected at each session open, and orders decided at the previous close execute on it. "Same bar's close" fills are available as an optimistic alternative.
+- **Slippage and spread** (default 5 bps, 0 bps) apply to every market order through a custom NautilusTrader fill model; commission is a percentage of traded value.
+- Stops, targets and trailing stops are native NautilusTrader orders, placed after the entry fills and anchored to the fill price. Intrabar moves through a stop fill at the stop price; gaps fill at the open. No extra slippage applies to them, which is slightly optimistic.
 - Percent-of-equity sizing in whole shares; entries only when flat. Shorts use a 1x margin account with no borrow costs.
-- Prices are Yahoo's split- and dividend-adjusted series. Daily bars are timestamped at the session close (16:00 New York for US listings; 00:00 UTC of the next day for other markets, which is conservative).
-- No slippage yet; commission is a percentage of traded value.
+- Prices are Yahoo's split- and dividend-adjusted series. Daily bars are timestamped at the session close: 16:00 New York for US listings, 15:30 Kolkata for NSE/BSE, and 00:00 UTC of the next day for other markets, which is conservative.
+
+## Development notes
+
+- `uv run backtest-lab serve` holds uv's environment lock while the server runs, which blocks `uv add` / `uv sync`. For a long-running dev server, use `.venv/bin/backtest-lab serve` instead.
+- The symbol directory (`.data/symbols.db`) builds in the background on first start (about a minute) and refreshes weekly. Search falls back to Yahoo meanwhile.

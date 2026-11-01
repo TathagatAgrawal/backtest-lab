@@ -37,13 +37,12 @@ from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.backtest.models import FillModel, MakerTakerFeeModel
 from nautilus_trader.config import LoggingConfig, StrategyConfig
 from nautilus_trader.model.book import OrderBook
-from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import Bar, BarType, BookOrder, QuoteTick
 from nautilus_trader.model.enums import AccountType, BookType, OmsType, OrderSide, OrderType, TrailingOffsetType
 from nautilus_trader.model.events import OrderFilled
 from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 from nautilus_trader.model.instruments import Equity
-from nautilus_trader.model.objects import Money, Price, Quantity
+from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from nautilus_trader.trading.strategy import Strategy
 
 from backtest_lab.compiler.compile import SignalPlan
@@ -90,6 +89,7 @@ class SpecStrategyConfig(StrategyConfig, frozen=True):
     """Serializable configuration; the signal plan itself is attached after construction."""
 
     bar_type: str
+    currency: str = "USD"
     next_open: bool = True
     cost_frac: float = 0.0  # slippage + half spread + commission, used to size within available cash
 
@@ -108,6 +108,7 @@ class SpecStrategy(Strategy):
         self.iid = self.bar_type.instrument_id
         self.next_open = config.next_open
         self.cost_frac = config.cost_frac
+        self.currency = Currency.from_str(config.currency)
         self.cursor = 0
         self.reasons: dict[str, str] = {}
         self.run_warnings: list[dict] = []
@@ -156,7 +157,7 @@ class SpecStrategy(Strategy):
 
     def _enter(self, side: OrderSide, ref_price: float, ts: int) -> None:
         """Size (whole shares, net of expected costs) and submit an entry market order."""
-        equity = self.portfolio.account(VENUE).balance_total(USD).as_double()
+        equity = self.portfolio.account(VENUE).balance_total(self.currency).as_double()
         qty = int(math.floor(equity * self.plan.size_pct / (ref_price * (1 + self.cost_frac))))
         if qty < 1:
             self._warn("W_SIZE_ZERO", f"Equity {equity:,.2f} too small to buy one share at {ref_price:,.2f}.", ts)
@@ -299,13 +300,13 @@ def _to_bars(bars: pd.DataFrame, bar_type: BarType, inst: Equity) -> list[Bar]:
     return out
 
 
-def _instrument(symbol: str, commission_pct: float) -> Equity:
-    """Build a cash-equity instrument with whole-share lots and percentage commissions."""
+def _instrument(symbol: str, commission_pct: float, currency: Currency) -> Equity:
+    """Build an equity instrument with whole-share lots and percentage commissions, priced in ``currency``."""
     fee = Decimal(str(commission_pct))
     return Equity(
         instrument_id=InstrumentId(Symbol(symbol), VENUE),
         raw_symbol=Symbol(symbol),
-        currency=USD,
+        currency=currency,
         price_precision=4,
         price_increment=Price.from_str("0.0001"),
         lot_size=Quantity.from_int(1),
@@ -325,15 +326,20 @@ def _open_quotes(bars: pd.DataFrame, symbol: str, inst: Equity) -> list[QuoteTic
             for i in range(len(bars))]
 
 
-def run_nautilus(symbol: str, bars: pd.DataFrame, plan: SignalPlan, run: RunConfig) -> EngineResult:
-    """Run one single-symbol backtest through NautilusTrader and normalise the results."""
+def run_nautilus(symbol: str, bars: pd.DataFrame, plan: SignalPlan, run: RunConfig, currency: str = "USD") -> EngineResult:
+    """Run one single-symbol backtest through NautilusTrader and normalise the results.
+
+    The account is denominated in the instrument's own ``currency`` (e.g. INR for NSE
+    listings), so no FX conversion is involved.
+    """
+    ccy = Currency.from_str(currency)
     bars = bars.loc[bars.index >= plan.first_tradable] if plan.first_tradable is not None else bars
     plan_signals = plan.signals.loc[bars.index]
     plan = SignalPlan(**{**plan.__dict__, "signals": plan_signals})
     initial_capital = run.initial_capital
     next_open = run.fill_timing == "next_open"
     slip_frac = (run.slippage_bps + run.spread_bps / 2) / 10_000
-    inst = _instrument(symbol, run.commission_pct)
+    inst = _instrument(symbol, run.commission_pct, ccy)
     bar_type = BarType.from_str(f"{inst.id}-1-DAY-LAST-EXTERNAL")
     nt_bars = _to_bars(bars, bar_type, inst)
     ts_init = np.array([b.ts_init for b in nt_bars], dtype="int64")
@@ -347,8 +353,8 @@ def run_nautilus(symbol: str, bars: pd.DataFrame, plan: SignalPlan, run: RunConf
             venue=VENUE,
             oms_type=OmsType.NETTING,
             account_type=AccountType.MARGIN if plan.allow_short else AccountType.CASH,
-            base_currency=USD,
-            starting_balances=[Money(initial_capital, USD)],
+            base_currency=ccy,
+            starting_balances=[Money(initial_capital, ccy)],
             default_leverage=Decimal(1),
             fill_model=BpsFillModel(slip_frac, run.seed) if slip_frac > 0 else FillModel(random_seed=run.seed),
             fee_model=MakerTakerFeeModel(),
@@ -356,7 +362,7 @@ def run_nautilus(symbol: str, bars: pd.DataFrame, plan: SignalPlan, run: RunConf
         )
         engine.add_instrument(inst)
         engine.add_data(data)
-        strat = SpecStrategy(SpecStrategyConfig(bar_type=str(bar_type), next_open=next_open,
+        strat = SpecStrategy(SpecStrategyConfig(bar_type=str(bar_type), currency=currency, next_open=next_open,
                                                 cost_frac=slip_frac + run.commission_pct))
         strat.attach(plan, ts_init)
         engine.add_strategy(strat)
@@ -365,7 +371,7 @@ def run_nautilus(symbol: str, bars: pd.DataFrame, plan: SignalPlan, run: RunConf
             engine.run()
         fills_rep = engine.trader.generate_order_fills_report()
         pos_rep = engine.trader.generate_positions_report()
-        final_balance = engine.portfolio.account(VENUE).balance_total(USD).as_double()
+        final_balance = engine.portfolio.account(VENUE).balance_total(ccy).as_double()
         try:
             stats = {k: float(v) for k, v in engine.portfolio.analyzer.get_performance_stats_pnls().items()
                      if v is not None and not (isinstance(v, float) and math.isnan(v))}
