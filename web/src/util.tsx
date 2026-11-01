@@ -2,8 +2,8 @@
 import { Fragment, type ReactNode } from "react";
 import { ApiError, type FieldError, type MetricInfo } from "./api";
 
-/** Format a metric value according to its catalog format. */
-export function fmt(value: number | null | undefined, kind: MetricInfo["fmt"] = "num"): string {
+/** Format a metric value according to its catalog format (money uses ``currency`` when given). */
+export function fmt(value: number | null | undefined, kind: MetricInfo["fmt"] = "num", currency?: string | null): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
   switch (kind) {
     case "pct":
@@ -11,10 +11,29 @@ export function fmt(value: number | null | undefined, kind: MetricInfo["fmt"] = 
     case "int":
       return Math.round(value).toLocaleString();
     case "money":
-      return value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return currency ? money(value, currency) : value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     default:
       return value.toFixed(2);
   }
+}
+
+/** Format an amount in a currency, e.g. "$1,234.50" or "₹1,234.50" (Indian digit grouping for INR). */
+export function money(value: number, currency: string, compact = false): string {
+  try {
+    return new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
+      style: "currency",
+      currency,
+      notation: compact ? "compact" : "standard",
+      maximumFractionDigits: compact ? 2 : 2,
+    }).format(value);
+  } catch {
+    return `${value.toLocaleString()} ${currency}`;
+  }
+}
+
+/** Country name to flag emoji for the few countries we label. */
+export function flag(country: string | null | undefined): string {
+  return country === "India" ? "🇮🇳" : country === "United States" ? "🇺🇸" : "🌐";
 }
 
 /** Format an ISO timestamp as a date. */

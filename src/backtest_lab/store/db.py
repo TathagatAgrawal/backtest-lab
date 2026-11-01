@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, Float, ForeignKey, Integer, String, Text, create_engine, func, select
+from sqlalchemy import JSON, Float, ForeignKey, Integer, String, Text, create_engine, func, inspect, select, text, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -73,11 +73,15 @@ class RunRow(Base):
     strategy_name: Mapped[str] = mapped_column(String)
     version: Mapped[int | None] = mapped_column(Integer)
     symbol: Mapped[str] = mapped_column(String)
+    symbol_name: Mapped[str | None] = mapped_column(String)
+    currency: Mapped[str | None] = mapped_column(String)
     start: Mapped[str] = mapped_column(String)
     end: Mapped[str | None] = mapped_column(String)
     params: Mapped[dict] = mapped_column(JSON)
     run_config: Mapped[dict] = mapped_column(JSON)
-    status: Mapped[str] = mapped_column(String)  # succeeded | failed
+    status: Mapped[str] = mapped_column(String)  # queued | running | succeeded | failed | cancelled | interrupted
+    progress: Mapped[float | None] = mapped_column(Float)
+    progress_msg: Mapped[str | None] = mapped_column(String)
     error: Mapped[dict | None] = mapped_column(JSON)
     metrics: Mapped[dict | None] = mapped_column(JSON)
     benchmark_metrics: Mapped[dict | None] = mapped_column(JSON)
@@ -111,7 +115,19 @@ class Store:
         self.results_dir.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(f"sqlite:///{root / 'backtest_lab.db'}", future=True)
         Base.metadata.create_all(self.engine)
+        self._add_missing_columns()
         self.session = sessionmaker(self.engine, expire_on_commit=False)
+
+    def _add_missing_columns(self) -> None:
+        """Additive migration: add columns introduced after a database was created."""
+        insp = inspect(self.engine)
+        with self.engine.begin() as conn:
+            for table in Base.metadata.sorted_tables:
+                existing = {c["name"] for c in insp.get_columns(table.name)}
+                for col in table.columns:
+                    if col.name not in existing:
+                        ddl = col.type.compile(dialect=self.engine.dialect)
+                        conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {ddl}'))
 
     # Strategies -----------------------------------------------------------------
     def create_strategy(self, spec: dict, change_note: str | None = None) -> dict:
@@ -192,13 +208,30 @@ class Store:
 
     # Runs -----------------------------------------------------------------------------
     def save_run(self, run: dict) -> dict:
-        """Insert a completed (or failed) run."""
+        """Insert a run (queued, or already finished)."""
         metrics = run.get("metrics") or {}
         with self.session.begin() as s:
             row = RunRow(**run, total_return=metrics.get("total_return"), sharpe=metrics.get("sharpe"),
                          max_drawdown=metrics.get("max_drawdown"), trades=metrics.get("trades"))
             s.add(row)
         return self.get_run(run["id"])
+
+    def update_run(self, run_id: str, **fields) -> dict | None:
+        """Update fields of a run; headline metric columns follow ``metrics`` when given."""
+        metrics = fields.get("metrics")
+        if metrics:
+            fields.update(total_return=metrics.get("total_return"), sharpe=metrics.get("sharpe"),
+                          max_drawdown=metrics.get("max_drawdown"), trades=metrics.get("trades"))
+        with self.session.begin() as s:
+            s.execute(update(RunRow).where(RunRow.id == run_id).values(**fields))
+        return self.get_run(run_id)
+
+    def mark_interrupted(self) -> int:
+        """Mark runs left queued/running by a previous server process as interrupted."""
+        with self.session.begin() as s:
+            res = s.execute(update(RunRow).where(RunRow.status.in_(["queued", "running"]))
+                            .values(status="interrupted", progress_msg="Server restarted before the run finished."))
+            return res.rowcount
 
     def get_run(self, run_id: str) -> dict | None:
         """Return one run by id."""

@@ -15,14 +15,16 @@ export default function History() {
 
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return needle ? runs.filter((r) => `${r.strategy_name} ${r.symbol}`.toLowerCase().includes(needle)) : runs;
+    return needle
+      ? runs.filter((r) => `${r.strategy_name} ${r.symbol} ${r.symbol_name ?? ""}`.toLowerCase().includes(needle))
+      : runs;
   }, [runs, q]);
 
   return (
     <div className="page">
       <div className="row-between">
         <h1>History</h1>
-        <input className="search" placeholder="Filter by strategy or symbol…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="search" placeholder="Filter by strategy, symbol or company…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       <ErrorBox error={error} />
       {shown.length === 0 ? (
@@ -52,7 +54,10 @@ export default function History() {
                     {r.version ? ` v${r.version}` : ""}
                   </Link>
                 </td>
-                <td>{r.symbol}</td>
+                <td title={r.symbol_name ?? undefined}>
+                  {r.symbol}
+                  {r.symbol_name && <div className="muted small ellipsis">{r.symbol_name}</div>}
+                </td>
                 <td>
                   {fmtDate(r.start)} → {r.end ? fmtDate(r.end) : "latest"}
                 </td>
@@ -65,8 +70,8 @@ export default function History() {
                     <td className="right">{fmt(r.metrics?.trades, "int")}</td>
                   </>
                 ) : (
-                  <td colSpan={5} className="inline-error">
-                    Failed: {r.error?.message}
+                  <td colSpan={5} className={r.status === "failed" ? "inline-error" : "muted"}>
+                    {r.status === "failed" ? `Failed: ${r.error?.message ?? ""}` : `${r.status[0].toUpperCase()}${r.status.slice(1)}${r.status === "running" || r.status === "queued" ? "…" : ""}`}
                   </td>
                 )}
               </tr>

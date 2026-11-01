@@ -8,11 +8,10 @@ an ``errors`` list of ``{loc, code, message, hint}`` (docs/DESIGN.md §9.4).
 from __future__ import annotations
 
 import datetime as dt
-import multiprocessing as mp
+import logging
 import os
-import time
+import re
 from contextlib import asynccontextmanager
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +26,17 @@ from backtest_lab.catalog import OPERATORS, catalog_json
 from backtest_lab.compiler.compile import compile_plan
 from backtest_lab.data.bars import DataError, load_bars
 from backtest_lab.metrics import METRIC_INFO
+from backtest_lab.jobs import JobManager
 from backtest_lab.presets import list_presets, load_preset
-from backtest_lab.runner import run_and_store
+from backtest_lab.reports.xlsx import build_workbook
 from backtest_lab.settings import data_dir
 from backtest_lab.spec.models import PRICE_FIELDS, RunConfig, StrategySpec
 from backtest_lab.spec.validate import SpecError, SpecValidationError, validate_spec, warmup_bars
 from backtest_lab.store.db import Store, new_id
+from backtest_lab.symbols.directory import get_directory
+from backtest_lab.symbols.info import search_symbols, symbol_info
+
+log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 DISCLAIMER = "Research tool only. Backtested results are hypothetical and not financial advice."
@@ -135,23 +139,21 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
     """Build the FastAPI app; ``inline_runs`` runs backtests in-process (tests)."""
     if root is not None:
         os.environ["BACKTEST_LAB_DATA_DIR"] = str(root)  # worker processes read the same cache
-    store = Store(root or data_dir())
+    root = root or data_dir()
+    store = Store(root)
     inline = inline_runs if inline_runs is not None else os.environ.get("BACKTEST_LAB_INLINE") == "1"
-    pool: dict[str, ProcessPoolExecutor] = {}
-
-    def executor() -> ProcessPoolExecutor:
-        """Lazily create the worker pool (spawned processes, recycled periodically)."""
-        if "p" not in pool:
-            pool["p"] = ProcessPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1)),
-                                            mp_context=mp.get_context("spawn"), max_tasks_per_child=50)
-        return pool["p"]
+    jobs = JobManager(store, str(root), workers=max(1, min(2, (os.cpu_count() or 2) - 1)), inline=inline)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        """Stop worker processes on shutdown."""
+        """Recover state on startup, refresh the symbol directory, stop workers on shutdown."""
+        n = store.mark_interrupted()
+        if n:
+            log.info("Marked %d unfinished runs as interrupted.", n)
+        if not inline:
+            get_directory().ensure_fresh(background=True)
         yield
-        if "p" in pool:
-            pool["p"].shutdown(cancel_futures=True)
+        jobs.shutdown()
 
     app = FastAPI(title="Stratify API (backtest-lab)", version=__version__,
                   description="Strategy backtesting API. " + DISCLAIMER, lifespan=lifespan)
@@ -293,9 +295,10 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
         }
 
     # Backtests & runs ------------------------------------------------------------------
-    @app.post("/api/v1/backtests", status_code=201)
-    def backtest(body: BacktestBody) -> dict:
-        """Run a backtest synchronously and store it; returns the run."""
+    @app.post("/api/v1/backtests", status_code=202)
+    def backtest(body: BacktestBody, response: Response, wait: float = Query(0, ge=0, le=300)) -> dict:
+        """Queue a backtest and return the run (202). With ``wait`` > 0, block up to that many
+        seconds; a finished run returns 201. Unknown symbols and invalid specs return 422."""
         version = None
         strategy = None
         if body.strategy_version_id:
@@ -320,7 +323,6 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
         run_id = new_id("run")
         folder = store.run_folder(run_id)
         args = (spec_raw, body.params, run_cfg.model_dump(mode="json"), str(folder))
-        t0 = time.time()
         record = {
             "id": run_id,
             "strategy_id": strategy["id"] if strategy else None,
@@ -332,19 +334,32 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
             "end": run_cfg.end.isoformat() if run_cfg.end else None,
             "params": values,
             "run_config": run_cfg.model_dump(mode="json"),
+            "status": "queued",
+            "progress": 0.0,
+            "progress_msg": "Queued",
         }
-        try:
-            result = run_and_store(*args) if inline else executor().submit(run_and_store, *args).result(timeout=600)
-        except DataError as exc:
-            raise _data_error(exc) from None
-        except SpecValidationError as exc:
-            raise _spec_errors(exc) from None
-        except Exception as exc:
-            store.save_run({**record, "status": "failed", "error": {"message": str(exc), "type": type(exc).__name__},
-                            "duration_ms": int((time.time() - t0) * 1000)})
-            raise ApiError(500, "run_failed", "The backtest failed.", detail=f"{type(exc).__name__}: {exc}") from None
-        return store.save_run({**record, "status": "succeeded", **result,
-                               "duration_ms": int((time.time() - t0) * 1000)})
+        store.save_run(record)
+        jobs.submit(run_id, args)
+        if wait > 0:
+            jobs.wait(run_id, wait)
+        run = store.get_run(run_id)
+        if run["status"] == "failed" and (run.get("error") or {}).get("type") == "DataError":
+            err = run["error"]
+            raise ApiError(424 if err["code"] == "data_unavailable" else 422, err["code"], err["message"],
+                           [{"loc": ["run_config", "symbol"], "code": err["code"], "message": err["message"],
+                             "hint": err.get("hint")}], detail=f"Run {run_id} recorded as failed.")
+        if run["status"] in ("succeeded", "failed", "cancelled"):
+            response.status_code = 201
+        return run
+
+    @app.post("/api/v1/runs/{run_id}/cancel")
+    def cancel_run(run_id: str) -> dict:
+        """Cancel a queued or running backtest."""
+        _get_run(run_id)
+        if not jobs.cancel(run_id):
+            raise ApiError(409, "not_cancellable", "The run has already finished.")
+        jobs.wait(run_id, 10)
+        return _get_run(run_id)
 
     def _get_run(run_id: str) -> dict:
         """Fetch a run or raise 404."""
@@ -362,6 +377,30 @@ def create_app(root: Path | None = None, inline_runs: bool | None = None) -> Fas
     def get_run(run_id: str) -> dict:
         """One run with metrics, warnings and manifest."""
         return _get_run(run_id)
+
+    @app.get("/api/v1/runs/{run_id}/report.xlsx")
+    def run_xlsx(run_id: str) -> Response:
+        """Excel report: summary, trade log, monthly returns, metrics, equity and assumptions."""
+        run = _get_run(run_id)
+        if run["status"] != "succeeded":
+            raise ApiError(409, "run_not_succeeded", "Only succeeded runs can be exported.")
+        content = build_workbook(run, store.run_folder(run_id))
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{run['strategy_name']}_{run['symbol']}_{run_id}")[:120]
+        return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
+
+    # Symbols --------------------------------------------------------------------------------------
+    @app.get("/api/v1/symbols/search")
+    def symbols_search(q: str = Query(..., min_length=1, max_length=80), limit: int = Query(12, ge=1, le=50),
+                       market: str | None = Query(None, pattern="^(US|IN)$"), online: bool = True) -> dict:
+        """Fuzzy search on symbol or company name (US and NSE directory, Yahoo fallback when online)."""
+        return {"query": q, "results": search_symbols(q, limit=limit, market=market, online=online and not inline),
+                "directory_size": get_directory().count(), "directory_refreshing": get_directory().refreshing}
+
+    @app.get("/api/v1/symbols/{symbol}")
+    def symbol_details(symbol: str, online: bool = True) -> dict:
+        """Details for one symbol: name, exchange, sector, market cap, currency, session times."""
+        return symbol_info(symbol, online=online and not inline)
 
     @app.get("/api/v1/runs/{run_id}/{artifact}")
     def run_artifact(run_id: str, artifact: str, format: str = Query("json", pattern="^(json|csv)$")) -> Any:

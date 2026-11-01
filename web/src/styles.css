@@ -168,3 +168,28 @@ main { flex: 1; }
   .builder-body, .split { grid-template-columns: 1fr; }
   .builder-side .panel:first-child { margin-top: 12px; }
 }
+.form-grid .span2 { grid-column: span 2; }
+
+/* Symbol search */
+.symbol-picker { position: relative; }
+.symbol-picker input { width: 100%; }
+.symbol-results { position: absolute; z-index: 20; top: calc(100% + 2px); left: 0; right: 0; margin: 0; padding: 4px 0; list-style: none; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12); max-height: 360px; overflow: auto; }
+.symbol-results li { display: grid; grid-template-columns: 110px 1fr; grid-template-rows: auto auto; column-gap: 8px; padding: 6px 10px; cursor: pointer; color: var(--text); }
+.symbol-results li.small { display: block; cursor: default; }
+.symbol-results li.active { background: #eff6ff; }
+.symbol-results .sym { font-weight: 700; font-family: ui-monospace, Menlo, monospace; grid-row: span 2; align-self: center; }
+.symbol-results .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.symbol-results .meta { font-size: 11px; color: var(--muted); }
+.symbol-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: #f8fafc; font-size: 12px; color: var(--text); }
+.symbol-card-head { display: flex; flex-direction: column; gap: 2px; }
+.symbol-card-head strong { font-size: 13px; }
+.symbol-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.symbol-card .desc { margin: 6px 0 0; line-height: 1.4; }
+.link-like { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
+.subtitle { font-size: 15px; font-weight: 400; }
+.ellipsis { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Run progress */
+.progress-panel { border-color: #bfdbfe; background: #f8fbff; }
+.progress { height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; margin-top: 10px; }
+.progress-bar { height: 100%; background: var(--accent); transition: width 0.3s ease; }

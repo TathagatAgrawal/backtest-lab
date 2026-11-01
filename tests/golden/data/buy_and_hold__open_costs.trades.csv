@@ -1,0 +1,2 @@
+direction,entry_time,entry_price,exit_time,exit_price,quantity,net_pnl,exit_reason
+long,2015-01-05T14:30:00Z,102.0166,2024-08-01T20:00:00Z,760.1482,969.0,637311.8,end_of_test

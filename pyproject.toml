@@ -15,9 +15,11 @@ dependencies = [
     "pandas>=3.1.0",
     "pyarrow>=26.0.0",
     "pydantic>=2.14",
+    "rapidfuzz>=3",
     "sqlalchemy>=2.1",
     "ta-lib>=0.8",
     "uvicorn[standard]>=0.54.0",
+    "xlsxwriter>=3.3",
     "yfinance>=1.7",
 ]
 
@@ -32,5 +34,7 @@ build-backend = "uv_build"
 dev = [
     "httpx>=0.28.1",
     "hypothesis>=6.170.14",
+    "openpyxl>=3.1.5",
     "pytest>=9.2.0",
+    "vectorbt>=1.2",
 ]

@@ -1,0 +1,14 @@
+{
+  "cagr": 0.223191,
+  "expectancy": 637311.8,
+  "exposure": 0.9992,
+  "final_equity": 737311.8004,
+  "max_drawdown": -0.334974,
+  "profit_factor": null,
+  "sharpe": 1.181358,
+  "sortino": 1.793281,
+  "total_return": 6.373118,
+  "trades": 1.0,
+  "volatility_ann": 0.185075,
+  "win_rate": 1.0
+}

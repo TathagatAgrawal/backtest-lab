@@ -17,9 +17,19 @@ import { IndicatorsPanel, ParametersPanel, RiskPanel } from "../builder/Panels";
 import { RuleEditor } from "../builder/RuleEditor";
 import { Ctx, indicatorDef } from "../builder/shared";
 import { PriceChart, type Marker, type Overlay } from "../charts";
+import { SymbolCard, SymbolPicker } from "../components/SymbolPicker";
 import { ErrorBox, FieldErrors, fmt, fmtDate, Markdown } from "../util";
 
-const DEFAULT_RUN: RunConfig = { symbol: "SPY", start: "2010-01-01", end: "", initial_capital: 100000, commission_pct: 0.0005 };
+const DEFAULT_RUN: RunConfig = {
+  symbol: "SPY",
+  start: "2010-01-01",
+  end: "",
+  initial_capital: 100000,
+  commission_pct: 0.0005,
+  fill_timing: "next_open",
+  slippage_bps: 5,
+  spread_bps: 0,
+};
 
 /** Stable JSON for dirty-checking. */
 const canon = (s: unknown) => JSON.stringify(s);
@@ -295,10 +305,13 @@ export default function Builder() {
             <section className="panel">
               <h3>Test it</h3>
               <div className="form-grid">
-                <label>
+                <label className="span2">
                   Symbol
-                  <input value={run.symbol} onChange={(e) => setRun({ ...run, symbol: e.target.value.toUpperCase() })} />
+                  <SymbolPicker value={run.symbol} onChange={(symbol) => setRun({ ...run, symbol })} />
                 </label>
+                <div className="span2">
+                  <SymbolCard symbol={run.symbol} />
+                </div>
                 <label>
                   Start
                   <input type="date" value={run.start} onChange={(e) => setRun({ ...run, start: e.target.value })} />
@@ -308,7 +321,7 @@ export default function Builder() {
                   <input type="date" value={run.end ?? ""} onChange={(e) => setRun({ ...run, end: e.target.value })} />
                 </label>
                 <label>
-                  Capital ($)
+                  Capital (account currency)
                   <input type="number" value={run.initial_capital} onChange={(e) => setRun({ ...run, initial_capital: Number(e.target.value) })} />
                 </label>
                 <label>
@@ -319,6 +332,23 @@ export default function Builder() {
                     value={+(run.commission_pct * 100).toFixed(4)}
                     onChange={(e) => setRun({ ...run, commission_pct: Number(e.target.value) / 100 })}
                   />
+                </label>
+                <label title="Market-order cost added against you on every entry and signal exit.">
+                  Slippage (bps)
+                  <input type="number" min={0} step="1" value={run.slippage_bps}
+                    onChange={(e) => setRun({ ...run, slippage_bps: Math.max(0, Number(e.target.value)) })} />
+                </label>
+                <label title="Bid-ask spread; half of it is paid on every market order.">
+                  Spread (bps)
+                  <input type="number" min={0} step="1" value={run.spread_bps}
+                    onChange={(e) => setRun({ ...run, spread_bps: Math.max(0, Number(e.target.value)) })} />
+                </label>
+                <label className="span2" title="When orders decided at a bar's close are executed.">
+                  Fills
+                  <select value={run.fill_timing} onChange={(e) => setRun({ ...run, fill_timing: e.target.value as RunConfig["fill_timing"] })}>
+                    <option value="next_open">Next bar's open (realistic)</option>
+                    <option value="on_close">Same bar's close (optimistic)</option>
+                  </select>
                 </label>
               </div>
               <div className="row">
@@ -331,7 +361,8 @@ export default function Builder() {
               </div>
               <p className="muted small">
                 Preview shows where your rules fire (no trades simulated). Run backtest saves the strategy if needed and
-                simulates it with NautilusTrader. The first run of a symbol downloads its history.
+                simulates it with NautilusTrader in the background; the report shows progress and can cancel it. The
+                first run of a symbol downloads its history. Indian stocks are simulated in INR.
               </p>
               <ErrorBox error={error} />
             </section>
@@ -347,7 +378,7 @@ export default function Builder() {
                             v{r.version} · {r.symbol}
                           </Link>
                         </td>
-                        <td>{r.status === "succeeded" ? fmt(r.metrics?.total_return, "pct") : "failed"}</td>
+                        <td>{r.status === "succeeded" ? fmt(r.metrics?.total_return, "pct") : r.status}</td>
                         <td>{fmt(r.metrics?.sharpe)}</td>
                         <td className="muted">{fmtDate(r.created_at)}</td>
                       </tr>

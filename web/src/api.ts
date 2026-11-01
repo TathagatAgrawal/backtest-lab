@@ -130,6 +130,8 @@ export interface Strategy {
 
 export type Metrics = Record<string, number | null>;
 
+export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
+
 export interface Run {
   id: string;
   strategy_id: string | null;
@@ -137,16 +139,26 @@ export interface Run {
   strategy_name: string;
   version: number | null;
   symbol: string;
+  symbol_name: string | null;
+  currency: string | null;
   start: string;
   end: string | null;
   params: Record<string, unknown>;
   run_config: RunConfig;
-  status: "succeeded" | "failed";
-  error: { message: string } | null;
+  status: RunStatus;
+  progress: number | null;
+  progress_msg: string | null;
+  error: { message: string; code?: string; hint?: string | null } | null;
   metrics: Metrics | null;
   benchmark_metrics: Metrics | null;
   warnings: { code: string; message: string; ts?: string }[] | null;
-  manifest?: { assumptions: Record<string, string>; data: Record<string, unknown>; engine_version: string } | null;
+  manifest?: {
+    assumptions: Record<string, string>;
+    data: Record<string, unknown>;
+    engine_version: string;
+    currency?: string;
+    symbol?: Partial<SymbolInfo>;
+  } | null;
   files: Record<string, string> | null;
   duration_ms: number | null;
   created_at: string;
@@ -158,7 +170,46 @@ export interface RunConfig {
   end?: string | null;
   initial_capital: number;
   commission_pct: number;
+  fill_timing: "next_open" | "on_close";
+  slippage_bps: number;
+  spread_bps: number;
   seed?: number;
+}
+
+export interface SymbolResult {
+  symbol: string;
+  name: string;
+  exchange: string;
+  type: string;
+  currency: string;
+  country: string;
+  market: string | null;
+  isin?: string | null;
+  score: number;
+}
+
+export interface SymbolInfo {
+  symbol: string;
+  name?: string;
+  exchange?: string;
+  type?: string;
+  currency?: string;
+  country?: string;
+  market?: string | null;
+  sector?: string;
+  industry?: string;
+  market_cap?: number;
+  website?: string;
+  description?: string;
+  week52_low?: number;
+  week52_high?: number;
+  pe_ratio?: number;
+  dividend_yield?: number;
+  beta?: number;
+  avg_volume?: number;
+  isin?: string;
+  session?: { timezone: string; open: string; close: string; venue: string };
+  found: boolean;
 }
 
 export interface PreviewResult {
@@ -223,6 +274,14 @@ export const api = {
     request<Run>("POST", "/backtests", body),
   runs: (strategyId?: string) => request<Run[]>("GET", `/runs${strategyId ? `?strategy_id=${strategyId}` : ""}`),
   run: (id: string) => request<Run>("GET", `/runs/${id}`),
+  cancelRun: (id: string) => request<Run>("POST", `/runs/${id}/cancel`),
+  xlsxUrl: (id: string) => `/api/v1/runs/${id}/report.xlsx`,
+  searchSymbols: (q: string, limit = 10) =>
+    request<{ results: SymbolResult[]; directory_size: number; directory_refreshing: boolean }>(
+      "GET",
+      `/symbols/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+  symbolInfo: (symbol: string) => request<SymbolInfo>("GET", `/symbols/${encodeURIComponent(symbol)}`),
   artifact: <T,>(id: string, name: string) => request<T>("GET", `/runs/${id}/${name}`),
   csvUrl: (id: string, name: string) => `/api/v1/runs/${id}/${name}?format=csv`,
 };
