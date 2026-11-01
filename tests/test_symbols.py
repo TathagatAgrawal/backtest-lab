@@ -83,3 +83,15 @@ def test_symbol_info_offline_and_currency(directory):
     assert symbol_currency("RELIANCE.NS", online=False) == "INR"
     assert symbol_currency("AAPL", online=False) == "USD"
     assert symbol_currency("BTC-USD", online=False) == "USD"
+
+
+def test_yahoo_search_is_cached(monkeypatch, directory):
+    """Repeated online searches for the same query hit Yahoo once."""
+    from backtest_lab.symbols import info
+
+    calls = []
+    monkeypatch.setattr(info, "_yahoo_search_uncached", lambda q, limit: calls.append(q) or [])
+    info._SEARCH_CACHE.clear()
+    info.yahoo_search("zzqx")
+    info.yahoo_search("ZZQX ")
+    assert calls == ["zzqx"]

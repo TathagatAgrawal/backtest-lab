@@ -41,8 +41,25 @@ YAHOO_TYPES = {"EQUITY": "EQUITY", "ETF": "ETF", "INDEX": "INDEX", "CRYPTOCURREN
                "CURRENCY": "FX", "FUTURE": "FUTURE"}
 
 
+_SEARCH_CACHE: dict[str, tuple[float, list[dict]]] = {}
+SEARCH_CACHE_TTL_S = 3600
+
+
 def yahoo_search(query: str, limit: int = 8) -> list[dict]:
-    """Search Yahoo Finance (online). New results are added to the local directory."""
+    """Search Yahoo Finance (online), cached for an hour per query. New results join the local directory."""
+    key = f"{query.strip().lower()}|{limit}"
+    hit = _SEARCH_CACHE.get(key)
+    if hit and time.time() - hit[0] < SEARCH_CACHE_TTL_S:
+        return hit[1]
+    results = _yahoo_search_uncached(query, limit)
+    if len(_SEARCH_CACHE) > 2000:
+        _SEARCH_CACHE.clear()
+    _SEARCH_CACHE[key] = (time.time(), results)
+    return results
+
+
+def _yahoo_search_uncached(query: str, limit: int) -> list[dict]:
+    """Call Yahoo's search endpoint and map quotes to directory rows."""
     import yfinance as yf
 
     try:

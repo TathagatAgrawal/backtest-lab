@@ -51,6 +51,8 @@ export function SymbolPicker({ value, onChange }: { value: string; onChange: (sy
   };
 
   const choose = (r: SymbolResult) => {
+    window.clearTimeout(timer.current);
+    seq.current++; // ignore any search still in flight
     setText(r.symbol);
     setOpen(false);
     onChange(r.symbol);
@@ -92,8 +94,11 @@ export function SymbolPicker({ value, onChange }: { value: string; onChange: (sy
           }
         }}
         onBlur={() => {
-          // Accept a typed ticker even without picking from the list.
-          if (!open && text.trim() && text.trim().toUpperCase() !== value) onChange(text.trim().toUpperCase());
+          // Leaving the box accepts a typed ticker even without picking from the list, so the
+          // run never silently keeps a previously selected symbol.
+          setOpen(false);
+          const typed = text.trim().toUpperCase();
+          if (typed && typed !== value) onChange(typed);
         }}
       />
       {open && (results.length > 0 || loading || note) && (
